@@ -49,7 +49,7 @@ const COLORS = [
 
 function App() {
   const auth = useAuth();
-  const canWriteAction = auth?.user ? canWriteRole(auth.user) : true;
+  const canWriteAction = auth?.user ? canWriteRole(auth.user) : false;
 
   const handleLogout = async () => {
     if (auth?.logout) await auth.logout();
@@ -358,6 +358,10 @@ function App() {
               <Upload />
               Upload Data
             </p>
+          )}
+
+          {auth?.user?.role === "admin" && (
+            <a href="/admin/users">Manage Users</a>
           )}
         </nav>
 

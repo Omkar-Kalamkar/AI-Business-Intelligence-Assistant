@@ -43,10 +43,17 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+const isAuthEndpoint = (url) =>
+  typeof url === "string" && /^\/auth\/(login|register)(\?|$)/.test(url);
+
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error?.response?.status === 401 && getToken()) {
+    if (
+      error?.response?.status === 401 &&
+      getToken() &&
+      !isAuthEndpoint(error?.config?.url)
+    ) {
       clearToken();
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
@@ -57,8 +64,10 @@ api.interceptors.response.use(
 );
 
 export const getApiError = (error, fallback) => {
-  const detail = error?.response?.data?.detail;
+  const data = error?.response?.data;
+  const detail = data?.detail;
   if (typeof detail === "string" && detail.trim()) return detail;
+  if (typeof data === "string" && data.trim()) return data;
   return fallback;
 };
 

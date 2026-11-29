@@ -10,7 +10,7 @@ export default function RegisterPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState("viewer");
+  const [bootstrapToken, setBootstrapToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -24,12 +24,15 @@ export default function RegisterPage() {
     setSubmitting(true);
 
     try {
-      await auth.registerAccount({
+      const payload = {
         full_name: fullName.trim(),
         email: email.trim(),
-        password,
-        role
-      });
+        password
+      };
+      if (bootstrapToken.trim()) {
+        payload.bootstrap_token = bootstrapToken.trim();
+      }
+      await auth.registerAccount(payload);
       await auth.login(email.trim(), password);
       navigate("/", { replace: true });
     } catch {
@@ -51,8 +54,8 @@ export default function RegisterPage() {
 
         <h1>Create your account</h1>
         <p className="muted-note">
-          The first account on a new deployment must be an Administrator.
-          Later accounts are created as Viewers.
+          The first account becomes an Administrator. Later accounts are
+          created as Viewers. Roles cannot be chosen here.
         </p>
 
         {message && (
@@ -90,18 +93,6 @@ export default function RegisterPage() {
             />
           </div>
 
-          <label htmlFor="register-role">Role</label>
-          <select
-            id="register-role"
-            value={role}
-            onChange={(event) => setRole(event.target.value)}
-            className="auth-select"
-          >
-            <option value="viewer">Viewer</option>
-            <option value="analyst">Analyst</option>
-            <option value="admin">Admin</option>
-          </select>
-
           <label htmlFor="register-password">Password</label>
           <div className="auth-input">
             <LockKeyhole size={18} />
@@ -115,6 +106,22 @@ export default function RegisterPage() {
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               placeholder="At least 8 characters"
+            />
+          </div>
+
+          <label htmlFor="register-bootstrap-token">
+            Bootstrap token (first account only, if configured)
+          </label>
+          <div className="auth-input">
+            <ShieldCheck size={18} />
+            <input
+              id="register-bootstrap-token"
+              type="password"
+              autoComplete="off"
+              maxLength={256}
+              value={bootstrapToken}
+              onChange={(event) => setBootstrapToken(event.target.value)}
+              placeholder="Optional"
             />
           </div>
 

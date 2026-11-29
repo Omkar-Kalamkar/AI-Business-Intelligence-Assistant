@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api, downloadReport, getApiError, TOKEN_KEY } from "./api";
+import {
+  api,
+  downloadReport,
+  getApiError,
+  getToken,
+  login,
+  TOKEN_KEY,
+  UNAUTHORIZED_EVENT
+} from "./api";
 
 describe("api helpers", () => {
   afterEach(() => {
@@ -87,6 +95,77 @@ describe("api helpers", () => {
         "Bearer test-token"
       );
     } finally {
+      window.localStorage.removeItem(TOKEN_KEY);
+      api.defaults.adapter = originalAdapter;
+    }
+  });
+
+  it("sends login credentials as JSON", async () => {
+    const originalAdapter = api.defaults.adapter;
+    const adapter = vi.fn(async (config) => ({
+      data: {},
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config
+    }));
+    api.defaults.adapter = adapter;
+
+    try {
+      await login("admin@example.com", "StrongPass123!");
+      const config = adapter.mock.calls[0][0];
+      expect(config.url).toBe("/auth/login");
+      expect(config.method).toBe("post");
+      expect(JSON.parse(config.data)).toEqual({
+        email: "admin@example.com",
+        password: "StrongPass123!"
+      });
+    } finally {
+      api.defaults.adapter = originalAdapter;
+    }
+  });
+
+  it("does not end the session when a login attempt fails", async () => {
+    const originalAdapter = api.defaults.adapter;
+    const unauthorized = {
+      response: { status: 401, data: { detail: "Incorrect email or password." } },
+      config: { url: "/auth/login" }
+    };
+    const listener = vi.fn();
+    api.defaults.adapter = vi.fn(() => Promise.reject(unauthorized));
+    window.localStorage.setItem(TOKEN_KEY, "stale-token");
+    window.addEventListener(UNAUTHORIZED_EVENT, listener);
+
+    try {
+      await expect(
+        login("admin@example.com", "WrongPass123!")
+      ).rejects.toBe(unauthorized);
+      expect(getToken()).toBe("stale-token");
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, listener);
+      window.localStorage.removeItem(TOKEN_KEY);
+      api.defaults.adapter = originalAdapter;
+    }
+  });
+
+  it("clears the session when a protected request expires", async () => {
+    const originalAdapter = api.defaults.adapter;
+    const unauthorized = {
+      response: { status: 401, data: { detail: "Invalid or expired token." } },
+      config: { url: "/history" }
+    };
+    const listener = vi.fn();
+    api.defaults.adapter = vi.fn(() => Promise.reject(unauthorized));
+    window.localStorage.setItem(TOKEN_KEY, "expired-token");
+    window.addEventListener(UNAUTHORIZED_EVENT, listener);
+
+    try {
+      await expect(api.get("/history")).rejects.toBe(unauthorized);
+      expect(getToken()).toBeNull();
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, listener);
       window.localStorage.removeItem(TOKEN_KEY);
       api.defaults.adapter = originalAdapter;
     }

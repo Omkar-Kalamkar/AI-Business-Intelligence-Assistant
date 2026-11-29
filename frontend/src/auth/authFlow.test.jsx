@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import AuthProvider from "./AuthProvider";
 import ProtectedRoute from "./ProtectedRoute";
+import { ROLES } from "./authContext";
 import LoginPage from "../pages/LoginPage";
 import ProfilePage from "../pages/ProfilePage";
 import RegisterPage from "../pages/RegisterPage";
@@ -55,6 +56,21 @@ const renderRoutes = (initialPath = "/login") =>
           <Route element={<ProtectedRoute />}>
             <Route path="/" element={<div>Dashboard content</div>} />
             <Route path="/profile" element={<ProfilePage />} />
+          </Route>
+        </Routes>
+      </AuthProvider>
+    </MemoryRouter>
+  );
+
+const renderAdminRoute = () =>
+  render(
+    <MemoryRouter initialEntries={["/admin"]}>
+      <AuthProvider>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<div>Dashboard content</div>} />
+          <Route element={<ProtectedRoute allowedRoles={[ROLES.ADMIN]} />}>
+            <Route path="/admin" element={<div>Admin only</div>} />
           </Route>
         </Routes>
       </AuthProvider>
@@ -121,7 +137,6 @@ describe("authentication flow", () => {
     await ui.type(screen.getByLabelText("Full name"), "New Admin");
     await ui.type(screen.getByLabelText("Email"), "new@example.com");
     await ui.type(screen.getByLabelText("Password"), "StrongPass123!");
-    await ui.selectOptions(screen.getByLabelText("Role"), "admin");
     await ui.click(screen.getByRole("button", { name: /create account/i }));
 
     await waitFor(() => {
@@ -130,8 +145,7 @@ describe("authentication flow", () => {
     expect(register).toHaveBeenCalledWith({
       full_name: "New Admin",
       email: "new@example.com",
-      password: "StrongPass123!",
-      role: "admin"
+      password: "StrongPass123!"
     });
     expect(login).toHaveBeenCalledWith("new@example.com", "StrongPass123!");
   });
@@ -167,5 +181,55 @@ describe("authentication flow", () => {
     });
     expect(clearToken).toHaveBeenCalled();
     expect(logout).toHaveBeenCalled();
+  });
+
+  it("discards an expired stored token before calling the API", async () => {
+    getToken.mockReturnValue("expired-token");
+    window.localStorage.setItem("insightai_token_expires_at", "1");
+    renderRoutes("/");
+
+    expect(
+      await screen.findByRole("button", { name: /sign in/i })
+    ).toBeInTheDocument();
+    expect(fetchCurrentUser).not.toHaveBeenCalled();
+    expect(clearToken).toHaveBeenCalled();
+  });
+
+  it("clears the session when the API reports an expired token", async () => {
+    const ui = userEvent.setup();
+    renderRoutes("/login");
+
+    await ui.type(screen.getByLabelText("Email"), "admin@example.com");
+    await ui.type(screen.getByLabelText("Password"), "StrongPass123!");
+    await ui.click(screen.getByRole("button", { name: /sign in/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Dashboard content")).toBeInTheDocument();
+    });
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("insightai:unauthorized"));
+    });
+
+    expect(
+      await screen.findByRole("button", { name: /sign in/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Dashboard content")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [ROLES.ADMIN, true],
+    [ROLES.ANALYST, false],
+    [ROLES.VIEWER, false]
+  ])("gates the admin route for %s", async (role, allowed) => {
+    getToken.mockReturnValue("stored-token");
+    fetchCurrentUser.mockResolvedValue({ data: { ...user, role } });
+    renderAdminRoute();
+
+    if (allowed) {
+      expect(await screen.findByText("Admin only")).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText("Dashboard content")).toBeInTheDocument();
+      expect(screen.queryByText("Admin only")).not.toBeInTheDocument();
+    }
   });
 });

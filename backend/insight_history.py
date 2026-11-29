@@ -5,6 +5,10 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+import config
+
+config.load_env_file()
+
 SCHEMA_VERSION = 2
 DEFAULT_DB_PATH = Path(__file__).with_name("insights.db")
 

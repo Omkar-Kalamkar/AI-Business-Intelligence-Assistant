@@ -1208,6 +1208,89 @@ body {
   margin-top: 18px;
 }
 
+.admin-page {
+  width: 100%;
+  max-width: 860px;
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+  padding: 28px;
+}
+
+.admin-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.admin-page-header a {
+  color: #4f46e5;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.success-message {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 13px;
+}
+
+.admin-create-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+  margin: 18px 0 28px;
+}
+
+.admin-create-form button {
+  grid-column: 1 / -1;
+}
+
+.admin-create-form input,
+.admin-create-form select,
+.admin-user-row select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.admin-users {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-user-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr auto auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.admin-user-row div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.admin-user-row span {
+  color: #64748b;
+  word-break: break-all;
+}
+
 @media (max-width: 650px) {
   .auth-card {
     padding: 24px;

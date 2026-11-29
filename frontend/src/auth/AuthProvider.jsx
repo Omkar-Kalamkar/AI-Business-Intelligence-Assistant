@@ -20,14 +20,59 @@ import {
 } from "../api";
 import { AuthContext, canWrite } from "./authContext";
 
+const TOKEN_EXPIRY_KEY = "insightai_token_expires_at";
+
+const readTokenExpiry = () => {
+  try {
+    const value = Number(window.localStorage.getItem(TOKEN_EXPIRY_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const storeTokenExpiry = (expiresIn) => {
+  try {
+    const seconds = Number(expiresIn);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      window.localStorage.setItem(
+        TOKEN_EXPIRY_KEY,
+        String(Date.now() + seconds * 1000)
+      );
+    } else {
+      window.localStorage.removeItem(TOKEN_EXPIRY_KEY);
+    }
+  } catch {
+    return;
+  }
+};
+
+const clearStoredTokenExpiry = () => {
+  try {
+    window.localStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {
+    return;
+  }
+};
+
 export default function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [token, setAuthToken] = useState(() => getToken());
-  const [loading, setLoading] = useState(Boolean(getToken()));
+  const [token, setAuthToken] = useState(() => {
+    const stored = getToken();
+    const expiresAt = readTokenExpiry();
+    if (stored && expiresAt && Date.now() >= expiresAt) {
+      clearToken();
+      clearStoredTokenExpiry();
+      return null;
+    }
+    return stored;
+  });
+  const [loading, setLoading] = useState(() => Boolean(token));
   const [error, setError] = useState("");
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      clearStoredTokenExpiry();
       setUser(null);
       setAuthToken(null);
       setError("");
@@ -38,7 +83,7 @@ export default function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    if (!getToken()) return;
+    if (!token) return;
 
     let active = true;
     fetchCurrentUser()
@@ -59,13 +104,32 @@ export default function AuthProvider({ children }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+
+    const expiresAt = readTokenExpiry();
+    if (!expiresAt) return;
+
+    const timer = window.setTimeout(() => {
+      clearToken();
+      clearStoredTokenExpiry();
+      setAuthToken(null);
+      setUser(null);
+      setError("");
+      setLoading(false);
+    }, Math.max(expiresAt - Date.now(), 0));
+
+    return () => window.clearTimeout(timer);
+  }, [token]);
 
   const login = useCallback(async (email, password) => {
     setError("");
     try {
       const response = await loginApi(email, password);
       setToken(response.data.access_token);
+      storeTokenExpiry(response.data.expires_in);
       setAuthToken(response.data.access_token);
       setUser(response.data.user);
       setLoading(false);
@@ -96,6 +160,7 @@ export default function AuthProvider({ children }) {
       return;
     } finally {
       clearToken();
+      clearStoredTokenExpiry();
       setAuthToken(null);
       setUser(null);
       setError("");
@@ -109,6 +174,7 @@ export default function AuthProvider({ children }) {
       const response = await updateProfileApi(payload);
       if (payload.new_password) {
         clearToken();
+        clearStoredTokenExpiry();
         setAuthToken(null);
         setUser(null);
       } else {
@@ -127,6 +193,7 @@ export default function AuthProvider({ children }) {
     try {
       const response = await changePasswordApi(payload);
       clearToken();
+      clearStoredTokenExpiry();
       setAuthToken(null);
       setUser(null);
       return response.data;

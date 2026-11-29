@@ -33,6 +33,19 @@ vi.mock("./api", () => ({
     error?.response?.data?.detail || fallback,
 }));
 
+vi.mock("./auth/authContext", () => ({
+  canWrite: (user) => ["admin", "analyst"].includes(user?.role),
+  useAuth: () => ({
+    user: {
+      id: 1,
+      email: "admin@example.com",
+      full_name: "Admin User",
+      role: "admin"
+    },
+    logout: vi.fn()
+  })
+}));
+
 vi.mock("recharts", () => {
   const passthrough = ({ children }) => children;
   return {

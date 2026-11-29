@@ -6,16 +6,24 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 
+import config
+
+config.load_env_file()
+
 ALGORITHM = "HS256"
 TOKEN_TYPE = "access"
 PBKDF2_ITERATIONS = 600_000
 MIN_SECRET_LENGTH = 32
 
 
+class AuthConfigurationError(RuntimeError):
+    pass
+
+
 def get_secret_key():
     secret = os.environ.get("JWT_SECRET_KEY", "")
     if len(secret) < MIN_SECRET_LENGTH:
-        raise RuntimeError(
+        raise AuthConfigurationError(
             "JWT_SECRET_KEY must be set to at least 32 characters."
         )
     return secret
@@ -26,9 +34,11 @@ def token_expiry_minutes():
     try:
         minutes = int(raw)
     except (TypeError, ValueError) as error:
-        raise RuntimeError("JWT_ACCESS_TOKEN_EXPIRE_MINUTES must be an integer.") from error
+        raise AuthConfigurationError(
+            "JWT_ACCESS_TOKEN_EXPIRE_MINUTES must be an integer."
+        ) from error
     if minutes < 1 or minutes > 10080:
-        raise RuntimeError(
+        raise AuthConfigurationError(
             "JWT_ACCESS_TOKEN_EXPIRE_MINUTES must be between 1 and 10080."
         )
     return minutes
@@ -61,6 +71,18 @@ def verify_password(password, encoded):
         return False
 
 
+def is_password_hash_supported(encoded):
+    try:
+        algorithm, iterations, salt_hex, digest_hex = encoded.split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+        salt = bytes.fromhex(salt_hex)
+        digest = bytes.fromhex(digest_hex)
+        return int(iterations) > 0 and len(salt) > 0 and len(digest) > 0
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def create_access_token(user):
     now = datetime.now(timezone.utc)
     payload = {
@@ -80,7 +102,12 @@ def decode_access_token(token):
             token,
             get_secret_key(),
             algorithms=[ALGORITHM],
-            options={"require": ["exp", "iat", "sub"]},
+            options={
+                "require": ["exp", "iat", "sub", "ver", "type"],
+                "verify_exp": True,
+                "verify_iat": True,
+                "verify_signature": True,
+            },
         )
     except jwt.PyJWTError:
         return None

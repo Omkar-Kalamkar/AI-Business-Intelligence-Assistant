@@ -42,6 +42,15 @@ def count_users():
             ).fetchone()["total"]
 
 
+def count_active_admins():
+    with closing(insight_history._connect()) as connection:
+        with connection:
+            return connection.execute(
+                "SELECT COUNT(*) AS total FROM users "
+                "WHERE role = 'admin' AND is_active = 1"
+            ).fetchone()["total"]
+
+
 def get_user_by_email(email):
     with closing(insight_history._connect()) as connection:
         with connection:
@@ -96,6 +105,47 @@ def list_users(limit=100, offset=0):
         "limit": limit,
         "offset": offset,
     }
+
+
+def register_user(email, full_name, password):
+    normalized_email = email.strip().lower()
+    now = _now()
+    connection = insight_history._connect()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        total = connection.execute(
+            "SELECT COUNT(*) AS total FROM users"
+        ).fetchone()["total"]
+        role = "admin" if total == 0 else "viewer"
+        cursor = connection.execute(
+            """
+            INSERT INTO users
+                (email, full_name, password_hash, role, is_active,
+                 token_version, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 1, 0, ?, ?)
+            """,
+            (
+                normalized_email,
+                full_name.strip(),
+                hash_password(password),
+                role,
+                now,
+                now,
+            ),
+        )
+        user_id = cursor.lastrowid
+        connection.commit()
+    except sqlite3.IntegrityError as error:
+        connection.rollback()
+        raise DuplicateEmail("An account with this email already exists.") from error
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    return get_user_by_id(user_id), total == 0
 
 
 def create_user(email, full_name, password, role="viewer", is_active=True):
