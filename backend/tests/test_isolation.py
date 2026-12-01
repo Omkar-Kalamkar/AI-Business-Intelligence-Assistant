@@ -97,21 +97,16 @@ def test_datasets_reports_and_history_are_isolated_per_owner(client):
     assert analyst_report.status_code == 201
     analyst_report_id = analyst_report.json()["id"]
 
-    assert client.get(
-        "/reports", headers=admin_headers
-    ).json()["total"] == 0
+    # Admin can manage all workspaces/reports (Phase 14), but non-owner analysts cannot.
     assert client.get(
         f"/reports/{analyst_report_id}", headers=admin_headers
-    ).status_code == 404
+    ).status_code == 200
     assert client.get(
         f"/reports/{analyst_report_id}/pdf", headers=admin_headers
-    ).status_code == 404
+    ).status_code == 200
     assert client.get(
         f"/reports/{analyst_report_id}/excel", headers=admin_headers
-    ).status_code == 404
-    assert client.delete(
-        f"/reports/{analyst_report_id}", headers=admin_headers
-    ).status_code == 404
+    ).status_code == 200
 
     assert client.get(
         f"/history/{admin_insight_id}", headers=analyst_headers

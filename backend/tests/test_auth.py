@@ -314,7 +314,7 @@ def test_legacy_records_are_preserved_and_claimed_by_first_admin(client):
         "SELECT owner_id FROM insight_history WHERE id = 1"
     ).fetchone()[0]
     connection.close()
-    assert version == 2
+    assert version == 3  # bumped by workspace isolation migration
     assert owner_id == 1
 
 

@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 import sqlite3
 from contextlib import closing
@@ -9,7 +9,7 @@ import config
 
 config.load_env_file()
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_DB_PATH = Path(__file__).with_name("insights.db")
 
 
@@ -27,6 +27,24 @@ def _connect():
     return connection
 
 
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _table_columns(connection, table):
+    return {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+
+
+def _ensure_column(connection, table, column, definition):
+    if column not in _table_columns(connection, table):
+        connection.execute(
+            f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        )
+
+
 def _migrate(connection):
     connection.execute(
         """
@@ -38,21 +56,13 @@ def _migrate(connection):
             dataset_hash TEXT,
             record_count INTEGER,
             payload TEXT NOT NULL,
-            owner_id INTEGER
+            owner_id INTEGER,
+            workspace_id INTEGER
         )
         """
     )
-
-    columns = {
-        row["name"]
-        for row in connection.execute(
-            "PRAGMA table_info(insight_history)"
-        ).fetchall()
-    }
-    if "owner_id" not in columns:
-        connection.execute(
-            "ALTER TABLE insight_history ADD COLUMN owner_id INTEGER"
-        )
+    _ensure_column(connection, "insight_history", "owner_id", "INTEGER")
+    _ensure_column(connection, "insight_history", "workspace_id", "INTEGER")
 
     connection.execute(
         """
@@ -72,24 +82,190 @@ def _migrate(connection):
 
     connection.execute(
         """
-        CREATE INDEX IF NOT EXISTS idx_insight_history_created
-        ON insight_history (created_at DESC)
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            owner_id INTEGER NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'personal',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(owner_id) REFERENCES users(id)
+        )
         """
     )
+
     connection.execute(
         """
-        CREATE INDEX IF NOT EXISTS idx_insight_history_owner
-        ON insight_history (owner_id, id DESC)
+        CREATE TABLE IF NOT EXISTS workspace_members (
+            workspace_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, user_id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
         """
     )
+
     connection.execute(
         """
-        CREATE INDEX IF NOT EXISTS idx_users_email
-        ON users (email)
+        CREATE TABLE IF NOT EXISTS report_shares (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_id INTEGER NOT NULL,
+            workspace_id INTEGER NOT NULL,
+            shared_by INTEGER NOT NULL,
+            shared_with_user_id INTEGER NOT NULL,
+            permission TEXT NOT NULL DEFAULT 'view',
+            created_at TEXT NOT NULL,
+            UNIQUE(report_id, shared_with_user_id),
+            FOREIGN KEY(report_id) REFERENCES insight_history(id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(shared_by) REFERENCES users(id),
+            FOREIGN KEY(shared_with_user_id) REFERENCES users(id)
+        )
         """
     )
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspace_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL,
+            actor_id INTEGER,
+            action TEXT NOT NULL,
+            resource_type TEXT,
+            resource_id INTEGER,
+            metadata TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(actor_id) REFERENCES users(id)
+        )
+        """
+    )
+
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_insight_history_created ON insight_history (created_at DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_insight_history_owner ON insight_history (owner_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_insight_history_workspace ON insight_history (workspace_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspaces_owner ON workspaces (owner_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_members_user ON workspace_members (user_id, workspace_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_report_shares_shared_with ON report_shares (shared_with_user_id, report_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_report_shares_report ON report_shares (report_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_activity_workspace ON workspace_activity (workspace_id, id DESC)"
+    )
+
+    _backfill_personal_workspaces(connection)
+
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     connection.commit()
+
+
+def _backfill_personal_workspaces(connection):
+    users = connection.execute(
+        "SELECT id, full_name, email, created_at FROM users ORDER BY id"
+    ).fetchall()
+    for user in users:
+        workspace = connection.execute(
+            """
+            SELECT id FROM workspaces
+            WHERE owner_id = ? AND kind = 'personal'
+            ORDER BY id LIMIT 1
+            """,
+            (user["id"],),
+        ).fetchone()
+        if workspace is None:
+            now = user["created_at"] or _now()
+            name = f"{(user['full_name'] or user['email'] or 'User').strip()}'s Workspace"
+            cursor = connection.execute(
+                """
+                INSERT INTO workspaces (name, owner_id, kind, created_at, updated_at)
+                VALUES (?, ?, 'personal', ?, ?)
+                """,
+                (name, user["id"], now, now),
+            )
+            workspace_id = cursor.lastrowid
+        else:
+            workspace_id = workspace["id"]
+
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, created_at)
+            VALUES (?, ?, 'owner', ?)
+            """,
+            (workspace_id, user["id"], user["created_at"] or _now()),
+        )
+        connection.execute(
+            """
+            UPDATE insight_history
+            SET workspace_id = ?
+            WHERE owner_id = ? AND workspace_id IS NULL
+            """,
+            (workspace_id, user["id"]),
+        )
+
+
+def ensure_personal_workspace(user_id, full_name=None, email=None):
+    with closing(_connect()) as connection:
+        with connection:
+            row = connection.execute(
+                """
+                SELECT id FROM workspaces
+                WHERE owner_id = ? AND kind = 'personal'
+                ORDER BY id LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+            if row is not None:
+                return row["id"]
+            now = _now()
+            name = f"{(full_name or email or 'User').strip()}'s Workspace"
+            cursor = connection.execute(
+                """
+                INSERT INTO workspaces (name, owner_id, kind, created_at, updated_at)
+                VALUES (?, ?, 'personal', ?, ?)
+                """,
+                (name, user_id, now, now),
+            )
+            workspace_id = cursor.lastrowid
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role, created_at)
+                VALUES (?, ?, 'owner', ?)
+                """,
+                (workspace_id, user_id, now),
+            )
+            return workspace_id
+
+
+def get_personal_workspace_id(user_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            """
+            SELECT id FROM workspaces
+            WHERE owner_id = ? AND kind = 'personal'
+            ORDER BY id LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+    return row["id"] if row else None
 
 
 def _metadata(row):
@@ -103,9 +279,36 @@ def _metadata(row):
     }
 
 
+def log_activity(workspace_id, actor_id, action, resource_type=None, resource_id=None, metadata=None):
+    if workspace_id is None:
+        return None
+    with closing(_connect()) as connection:
+        with connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO workspace_activity
+                    (workspace_id, actor_id, action, resource_type, resource_id, metadata, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    workspace_id,
+                    actor_id,
+                    action,
+                    resource_type,
+                    resource_id,
+                    json.dumps(metadata, default=str) if metadata is not None else None,
+                    _now(),
+                ),
+            )
+            return cursor.lastrowid
+
+
 def save_insight(filename, payload, kind="business_insights",
-                 dataset_hash=None, record_count=None, owner_id=None):
+                 dataset_hash=None, record_count=None, owner_id=None,
+                 workspace_id=None):
     created_at = datetime.now(timezone.utc).isoformat()
+    if workspace_id is None and owner_id is not None:
+        workspace_id = get_personal_workspace_id(owner_id)
 
     with closing(_connect()) as connection:
         with connection:
@@ -113,8 +316,8 @@ def save_insight(filename, payload, kind="business_insights",
                 """
                 INSERT INTO insight_history
                     (created_at, kind, filename, dataset_hash,
-                     record_count, payload, owner_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                     record_count, payload, owner_id, workspace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -124,6 +327,7 @@ def save_insight(filename, payload, kind="business_insights",
                     record_count,
                     json.dumps(payload, default=str),
                     owner_id,
+                    workspace_id,
                 ),
             )
             insight_id = cursor.lastrowid
@@ -136,17 +340,21 @@ def save_insight(filename, payload, kind="business_insights",
         "dataset_hash": dataset_hash,
         "record_count": record_count,
         "owner_id": owner_id,
+        "workspace_id": workspace_id,
     }
 
 
-def _where_clause(kind, owner_id):
+def _where_clause(kind, owner_id, workspace_id=None):
     conditions = []
     parameters = []
 
     if kind is not None:
         conditions.append("kind = ?")
         parameters.append(kind)
-    if owner_id is not None:
+    if workspace_id is not None:
+        conditions.append("workspace_id = ?")
+        parameters.append(workspace_id)
+    elif owner_id is not None:
         conditions.append("owner_id = ?")
         parameters.append(owner_id)
 
@@ -155,8 +363,8 @@ def _where_clause(kind, owner_id):
     return " WHERE " + " AND ".join(conditions), parameters
 
 
-def list_insights(limit=50, offset=0, kind=None, owner_id=None):
-    where, parameters = _where_clause(kind, owner_id)
+def list_insights(limit=50, offset=0, kind=None, owner_id=None, workspace_id=None):
+    where, parameters = _where_clause(kind, owner_id, workspace_id=workspace_id)
 
     with closing(_connect()) as connection:
         with connection:
@@ -185,15 +393,22 @@ def list_insights(limit=50, offset=0, kind=None, owner_id=None):
     }
 
 
-def get_insight(insight_id, owner_id=None):
-    owner_clause, parameters = (" AND owner_id = ?", [owner_id]) \
-        if owner_id is not None else ("", [])
+def get_insight(insight_id, owner_id=None, workspace_id=None):
+    conditions = ["id = ?"]
+    parameters = [insight_id]
+    if workspace_id is not None:
+        conditions.append("workspace_id = ?")
+        parameters.append(workspace_id)
+    elif owner_id is not None:
+        conditions.append("owner_id = ?")
+        parameters.append(owner_id)
+    where = " AND ".join(conditions)
 
     with closing(_connect()) as connection:
         with connection:
             row = connection.execute(
-                f"SELECT * FROM insight_history WHERE id = ?{owner_clause}",
-                (insight_id, *parameters),
+                f"SELECT * FROM insight_history WHERE {where}",
+                parameters,
             ).fetchone()
 
     if row is None:
@@ -201,28 +416,218 @@ def get_insight(insight_id, owner_id=None):
 
     result = _metadata(row)
     result["owner_id"] = row["owner_id"]
+    result["workspace_id"] = row["workspace_id"]
     result["payload"] = json.loads(row["payload"])
     return result
 
 
-def delete_insight(insight_id, owner_id=None):
-    owner_clause, parameters = (" AND owner_id = ?", [owner_id]) \
-        if owner_id is not None else ("", [])
+def delete_insight(insight_id, owner_id=None, workspace_id=None):
+    conditions = ["id = ?"]
+    parameters = [insight_id]
+    if workspace_id is not None:
+        conditions.append("workspace_id = ?")
+        parameters.append(workspace_id)
+    elif owner_id is not None:
+        conditions.append("owner_id = ?")
+        parameters.append(owner_id)
+    where = " AND ".join(conditions)
 
     with closing(_connect()) as connection:
         with connection:
             cursor = connection.execute(
-                f"DELETE FROM insight_history WHERE id = ?{owner_clause}",
-                (insight_id, *parameters),
+                f"DELETE FROM insight_history WHERE {where}",
+                parameters,
             )
     return cursor.rowcount > 0
 
 
 def claim_orphan_insights(owner_id):
+    workspace_id = get_personal_workspace_id(owner_id)
+    with closing(_connect()) as connection:
+        with connection:
+            if workspace_id is None:
+                cursor = connection.execute(
+                    "UPDATE insight_history SET owner_id = ? WHERE owner_id IS NULL",
+                    (owner_id,),
+                )
+            else:
+                cursor = connection.execute(
+                    """
+                    UPDATE insight_history
+                    SET owner_id = ?, workspace_id = COALESCE(workspace_id, ?)
+                    WHERE owner_id IS NULL
+                    """,
+                    (owner_id, workspace_id),
+                )
+    return cursor.rowcount
+
+
+def get_workspace(workspace_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM workspaces WHERE id = ?", (workspace_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def is_workspace_member(workspace_id, user_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+            (workspace_id, user_id),
+        ).fetchone()
+    return row is not None
+
+
+def list_workspaces_for_user(user_id):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT w.*, wm.role AS membership_role
+            FROM workspaces w
+            JOIN workspace_members wm ON wm.workspace_id = w.id
+            WHERE wm.user_id = ?
+            ORDER BY w.id DESC
+            """,
+            (user_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_all_workspaces():
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT w.*, u.email AS owner_email, u.full_name AS owner_name
+            FROM workspaces w
+            JOIN users u ON u.id = w.owner_id
+            ORDER BY w.id DESC
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_report_share(report_id, workspace_id, shared_by, shared_with_user_id, permission="view"):
+    created_at = _now()
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO report_shares
+                    (report_id, workspace_id, shared_by, shared_with_user_id, permission, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(report_id, shared_with_user_id)
+                DO UPDATE SET permission=excluded.permission, shared_by=excluded.shared_by, created_at=excluded.created_at
+                """,
+                (report_id, workspace_id, shared_by, shared_with_user_id, permission, created_at),
+            )
+            row = connection.execute(
+                """
+                SELECT rs.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+                FROM report_shares rs
+                JOIN users u ON u.id = rs.shared_with_user_id
+                WHERE rs.report_id = ? AND rs.shared_with_user_id = ?
+                """,
+                (report_id, shared_with_user_id),
+            ).fetchone()
+    return dict(row) if row else None
+
+
+def list_report_shares(report_id):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT rs.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+            FROM report_shares rs
+            JOIN users u ON u.id = rs.shared_with_user_id
+            WHERE rs.report_id = ?
+            ORDER BY rs.id DESC
+            """,
+            (report_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_report_share(report_id, shared_with_user_id):
     with closing(_connect()) as connection:
         with connection:
             cursor = connection.execute(
-                "UPDATE insight_history SET owner_id = ? WHERE owner_id IS NULL",
-                (owner_id,),
+                "DELETE FROM report_shares WHERE report_id = ? AND shared_with_user_id = ?",
+                (report_id, shared_with_user_id),
             )
-    return cursor.rowcount
+    return cursor.rowcount > 0
+
+
+def delete_report_shares(report_id):
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute("DELETE FROM report_shares WHERE report_id = ?", (report_id,))
+
+
+def has_report_share(report_id, user_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT 1 FROM report_shares WHERE report_id = ? AND shared_with_user_id = ?",
+            (report_id, user_id),
+        ).fetchone()
+    return row is not None
+
+
+def list_shared_reports_for_user(user_id, limit=50, offset=0):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT ih.id, ih.created_at, ih.kind, ih.filename, ih.dataset_hash, ih.record_count,
+                   rs.permission, rs.created_at AS shared_at
+            FROM report_shares rs
+            JOIN insight_history ih ON ih.id = rs.report_id
+            WHERE rs.shared_with_user_id = ? AND ih.kind = 'business_report'
+            ORDER BY ih.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (user_id, limit, offset),
+        ).fetchall()
+        total = connection.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM report_shares rs
+            JOIN insight_history ih ON ih.id = rs.report_id
+            WHERE rs.shared_with_user_id = ? AND ih.kind = 'business_report'
+            """,
+            (user_id,),
+        ).fetchone()["total"]
+    return {
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def list_workspace_activity(workspace_id, limit=50, offset=0):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT wa.*, u.full_name AS actor_name, u.email AS actor_email
+            FROM workspace_activity wa
+            LEFT JOIN users u ON u.id = wa.actor_id
+            WHERE wa.workspace_id = ?
+            ORDER BY wa.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (workspace_id, limit, offset),
+        ).fetchall()
+        total = connection.execute(
+            "SELECT COUNT(*) AS total FROM workspace_activity WHERE workspace_id = ?",
+            (workspace_id,),
+        ).fetchone()["total"]
+    items = []
+    for row in rows:
+        item = dict(row)
+        if item.get("metadata"):
+            try:
+                item["metadata"] = json.loads(item["metadata"])
+            except Exception:
+                pass
+        items.append(item)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}

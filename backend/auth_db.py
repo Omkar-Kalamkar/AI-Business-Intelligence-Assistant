@@ -1,4 +1,4 @@
-import sqlite3
+﻿import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -145,6 +145,7 @@ def register_user(email, full_name, password):
     finally:
         connection.close()
 
+    insight_history.ensure_personal_workspace(user_id, full_name=full_name, email=normalized_email)
     return get_user_by_id(user_id), total == 0
 
 
@@ -178,6 +179,7 @@ def create_user(email, full_name, password, role="viewer", is_active=True):
     except sqlite3.IntegrityError as error:
         raise DuplicateEmail("An account with this email already exists.") from error
 
+    insight_history.ensure_personal_workspace(user_id, full_name=full_name, email=normalized_email)
     return get_user_by_id(user_id)
 
 

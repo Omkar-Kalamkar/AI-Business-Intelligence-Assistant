@@ -437,6 +437,9 @@ function App() {
             {auth?.user && (
               <div className="user-chip">
                 <span>{auth.user.full_name || auth.user.email}</span>
+                <span className="role-badge" title={`Role: ${String(auth.user.role || "").toUpperCase()}`}>
+                  {String(auth.user.role || "").toUpperCase()}
+                </span>
                 <button className="secondary-button" onClick={handleLogout}>
                   Log out
                 </button>
