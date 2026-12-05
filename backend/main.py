@@ -196,6 +196,45 @@ def _can_access_report(record, current_user):
     return insight_history.has_report_share(record["id"], current_user["id"])
 
 
+def _can_access_dataset(record, current_user):
+    if record is None or record.get("kind") != "upload_analysis":
+        return False
+    if current_user["role"] == "admin":
+        return True
+    if record.get("owner_id") == current_user["id"]:
+        return True
+    ws_id = record.get("workspace_id")
+    if ws_id is not None and insight_history.is_workspace_member(ws_id, current_user["id"]):
+        return True
+    return insight_history.has_dataset_share(record["id"], current_user["id"])
+
+
+def _can_edit_dataset(record, current_user):
+    if record is None or record.get("kind") != "upload_analysis":
+        return False
+    if current_user["role"] == "admin":
+        return True
+    if record.get("owner_id") == current_user["id"]:
+        return True
+    share = insight_history.get_dataset_share(record["id"], current_user["id"])
+    return bool(share and share.get("permission") == "edit")
+
+
+def _get_stored_dataset(dataset_id, current_user, manage=False):
+    record = insight_history.get_insight(dataset_id)
+
+    if record is None or record.get("kind") != "upload_analysis":
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+    if manage:
+        if current_user["role"] != "admin" and record.get("owner_id") != current_user["id"]:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+    elif not _can_access_dataset(record, current_user):
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+    return record
+
+
 @app.get("/")
 def home():
 
@@ -983,6 +1022,197 @@ def revoke_report_share(
         {"shared_with_user_id": user_id},
     )
     return {"deleted": True}
+
+
+@app.get("/datasets")
+def list_datasets(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    try:
+        ws_id = _resolve_workspace_id(current_user, workspace_id)
+        result = insight_history.list_insights(
+            limit=limit,
+            offset=offset,
+            kind="upload_analysis",
+            workspace_id=ws_id,
+        )
+        shared = insight_history.list_shared_datasets_for_user(
+            current_user["id"], limit=50, offset=0
+        )
+        seen = {item["id"] for item in result["items"]}
+        for item in shared["items"]:
+            if item["id"] not in seen:
+                result["items"].append({**item, "shared": True})
+        result["items"].sort(key=lambda x: x["id"], reverse=True)
+        result["total"] = len(result["items"]) if shared["items"] else result["total"]
+        return result
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Dataset listing failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to load datasets right now.",
+        )
+
+
+@app.get("/datasets/{dataset_id}")
+def get_dataset(
+    dataset_id: int,
+    current_user=Depends(get_current_user),
+):
+    try:
+        record = _get_stored_dataset(dataset_id, current_user)
+        record["shared"] = (
+            current_user["role"] != "admin"
+            and record.get("owner_id") != current_user["id"]
+        )
+        return record
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Dataset lookup failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to load this dataset right now.",
+        )
+
+
+@app.delete("/datasets/{dataset_id}")
+def delete_dataset(
+    dataset_id: int,
+    current_user=Depends(current_writer),
+):
+    try:
+        record = _get_stored_dataset(dataset_id, current_user)
+        if not _can_edit_dataset(record, current_user):
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+        deleted = insight_history.delete_insight(dataset_id)
+        if deleted:
+            insight_history.delete_dataset_shares(dataset_id)
+            insight_history.log_activity(
+                record.get("workspace_id"),
+                current_user["id"],
+                "dataset.deleted",
+                "dataset",
+                dataset_id,
+                {"filename": record.get("filename")},
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Dataset deletion failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to delete this dataset right now.",
+        )
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+    return {"deleted": True, "id": dataset_id}
+
+
+@app.post("/datasets/{dataset_id}/share")
+def share_dataset(
+    dataset_id: int,
+    request: ShareReportRequest,
+    current_user=Depends(current_writer),
+):
+    record = _get_stored_dataset(dataset_id, current_user, manage=True)
+    target = auth_db.get_user_by_email(request.email.strip().lower())
+    if target is None:
+        raise HTTPException(status_code=404, detail="Target user not found.")
+    if target["id"] == record.get("owner_id"):
+        raise HTTPException(status_code=400, detail="Cannot share dataset with owner.")
+    if request.permission not in ("view", "edit"):
+        raise HTTPException(status_code=400, detail="Unsupported permission.")
+
+    share = insight_history.create_dataset_share(
+        dataset_id=dataset_id,
+        workspace_id=record.get("workspace_id"),
+        shared_by=current_user["id"],
+        shared_with_user_id=target["id"],
+        permission=request.permission,
+    )
+    insight_history.log_activity(
+        record.get("workspace_id"),
+        current_user["id"],
+        "dataset.shared",
+        "dataset",
+        dataset_id,
+        {
+            "shared_with_user_id": target["id"],
+            "shared_with_email": target["email"],
+            "permission": request.permission,
+        },
+    )
+    return {"message": "Dataset shared.", "share": share}
+
+
+@app.get("/datasets/{dataset_id}/shares")
+def list_dataset_shares(
+    dataset_id: int,
+    current_user=Depends(get_current_user),
+):
+    record = insight_history.get_insight(dataset_id)
+    if record is None or record.get("kind") != "upload_analysis":
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    if current_user["role"] != "admin" and record.get("owner_id") != current_user["id"]:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    return {"items": insight_history.list_dataset_shares(dataset_id)}
+
+
+@app.delete("/datasets/{dataset_id}/shares/{user_id}")
+def revoke_dataset_share(
+    dataset_id: int,
+    user_id: int,
+    current_user=Depends(current_writer),
+):
+    record = insight_history.get_insight(dataset_id)
+    if record is None or record.get("kind") != "upload_analysis":
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    if current_user["role"] != "admin" and record.get("owner_id") != current_user["id"]:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    removed = insight_history.delete_dataset_share(dataset_id, user_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Share not found.")
+    insight_history.log_activity(
+        record.get("workspace_id"),
+        current_user["id"],
+        "dataset.share_revoked",
+        "dataset",
+        dataset_id,
+        {"shared_with_user_id": user_id},
+    )
+    return {"deleted": True}
+
+
+@app.get("/shared")
+def shared_with_me(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user=Depends(get_current_user),
+):
+    datasets = insight_history.list_shared_datasets_for_user(
+        current_user["id"], limit=limit, offset=0
+    )
+    reports = insight_history.list_shared_reports_for_user(
+        current_user["id"], limit=limit, offset=0
+    )
+    return {"datasets": datasets["items"], "reports": reports["items"]}
+
+
+@app.get("/activity")
+def my_activity(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _workspace_id_for(current_user)
+    return insight_history.list_workspace_activity(ws_id, limit=limit, offset=offset)
 
 
 @app.get("/workspaces")

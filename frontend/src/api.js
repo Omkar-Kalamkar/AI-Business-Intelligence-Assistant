@@ -127,11 +127,44 @@ const saveBlobResponse = async (request, fallbackFilename, format) => {
 
 export const generateReport = (payload = {}) => api.post("/reports", payload);
 
-export const listReports = () => api.get("/reports");
+export const listReports = (params) => api.get("/reports", { params });
 
 export const getReport = (reportId) => api.get(`/reports/${reportId}`);
 
 export const deleteReport = (reportId) => api.delete(`/reports/${reportId}`);
+
+export const shareReport = (reportId, payload) =>
+  api.post(`/reports/${reportId}/share`, payload);
+
+export const listReportShares = (reportId) =>
+  api.get(`/reports/${reportId}/shares`);
+
+export const revokeReportShare = (reportId, userId) =>
+  api.delete(`/reports/${reportId}/shares/${userId}`);
+
+export const listDatasets = (params) => api.get("/datasets", { params });
+
+export const getDataset = (datasetId) => api.get(`/datasets/${datasetId}`);
+
+export const deleteDataset = (datasetId) =>
+  api.delete(`/datasets/${datasetId}`);
+
+export const shareDataset = (datasetId, payload) =>
+  api.post(`/datasets/${datasetId}/share`, payload);
+
+export const listDatasetShares = (datasetId) =>
+  api.get(`/datasets/${datasetId}/shares`);
+
+export const revokeDatasetShare = (datasetId, userId) =>
+  api.delete(`/datasets/${datasetId}/shares/${userId}`);
+
+export const listSharedWithMe = (params) =>
+  api.get("/shared", { params });
+
+export const listWorkspaces = () => api.get("/workspaces");
+
+export const listWorkspaceActivity = (workspaceId, params) =>
+  api.get(`/workspaces/${workspaceId}/activity`, { params });
 
 export const downloadCurrentReport = (format) =>
   saveBlobResponse(

@@ -7,6 +7,7 @@ import AdminUsersPage from "./pages/AdminUsersPage";
 import LoginPage from "./pages/LoginPage";
 import ProfilePage from "./pages/ProfilePage";
 import RegisterPage from "./pages/RegisterPage";
+import WorkspacePage from "./pages/WorkspacePage";
 
 export default function AppRoutes() {
   return (
@@ -17,6 +18,8 @@ export default function AppRoutes() {
       <Route element={<ProtectedRoute />}>
         <Route path="/" element={<App />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/workspace" element={<WorkspacePage />} />
+        <Route path="/workspace/:section" element={<WorkspacePage />} />
       </Route>
 
       <Route element={<ProtectedRoute allowedRoles={[ROLES.ADMIN]} />}>

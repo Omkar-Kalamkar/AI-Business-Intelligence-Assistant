@@ -22,6 +22,8 @@ import {
   FileBarChart,
   Users,
   Upload,
+  Database,
+  Share2,
   BrainCircuit,
   Send,
   MessageCircle,
@@ -319,6 +321,26 @@ function App() {
             <LayoutDashboard />
             Dashboard
           </p>
+
+          <a className="nav-link" href="/workspace">
+            <LayoutDashboard />
+            My Workspace
+          </a>
+
+          <a className="nav-link" href="/workspace/datasets">
+            <Database />
+            My Datasets
+          </a>
+
+          <a className="nav-link" href="/workspace/reports">
+            <FileBarChart />
+            My Reports
+          </a>
+
+          <a className="nav-link" href="/workspace/shared">
+            <Share2 />
+            Shared With Me
+          </a>
 
           <p
             className={activeNav === "insights" ? "active" : ""}

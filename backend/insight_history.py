@@ -9,7 +9,7 @@ import config
 
 config.load_env_file()
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_DB_PATH = Path(__file__).with_name("insights.db")
 
 
@@ -129,6 +129,25 @@ def _migrate(connection):
 
     connection.execute(
         """
+        CREATE TABLE IF NOT EXISTS dataset_shares (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dataset_id INTEGER NOT NULL,
+            workspace_id INTEGER NOT NULL,
+            shared_by INTEGER NOT NULL,
+            shared_with_user_id INTEGER NOT NULL,
+            permission TEXT NOT NULL DEFAULT 'view',
+            created_at TEXT NOT NULL,
+            UNIQUE(dataset_id, shared_with_user_id),
+            FOREIGN KEY(dataset_id) REFERENCES insight_history(id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(shared_by) REFERENCES users(id),
+            FOREIGN KEY(shared_with_user_id) REFERENCES users(id)
+        )
+        """
+    )
+
+    connection.execute(
+        """
         CREATE TABLE IF NOT EXISTS workspace_activity (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             workspace_id INTEGER NOT NULL,
@@ -167,6 +186,12 @@ def _migrate(connection):
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_report_shares_report ON report_shares (report_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dataset_shares_shared_with ON dataset_shares (shared_with_user_id, dataset_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dataset_shares_dataset ON dataset_shares (dataset_id)"
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_workspace_activity_workspace ON workspace_activity (workspace_id, id DESC)"
@@ -269,7 +294,7 @@ def get_personal_workspace_id(user_id):
 
 
 def _metadata(row):
-    return {
+    data = {
         "id": row["id"],
         "created_at": row["created_at"],
         "kind": row["kind"],
@@ -277,6 +302,12 @@ def _metadata(row):
         "dataset_hash": row["dataset_hash"],
         "record_count": row["record_count"],
     }
+    # Ownership details are included when the query selected them.
+    keys = row.keys()
+    for key in ("owner_id", "workspace_id", "owner_email", "owner_name"):
+        if key in keys:
+            data[key] = row[key]
+    return data
 
 
 def log_activity(workspace_id, actor_id, action, resource_type=None, resource_id=None, metadata=None):
@@ -370,11 +401,14 @@ def list_insights(limit=50, offset=0, kind=None, owner_id=None, workspace_id=Non
         with connection:
             rows = connection.execute(
                 f"""
-                SELECT id, created_at, kind, filename,
-                       dataset_hash, record_count
-                FROM insight_history
+                SELECT ih.id, ih.created_at, ih.kind, ih.filename,
+                       ih.dataset_hash, ih.record_count,
+                       ih.owner_id, ih.workspace_id,
+                       u.email AS owner_email, u.full_name AS owner_name
+                FROM insight_history ih
+                LEFT JOIN users u ON u.id = ih.owner_id
                 {where}
-                ORDER BY id DESC
+                ORDER BY ih.id DESC
                 LIMIT ? OFFSET ?
                 """,
                 (*parameters, limit, offset),
@@ -577,10 +611,13 @@ def list_shared_reports_for_user(user_id, limit=50, offset=0):
     with closing(_connect()) as connection:
         rows = connection.execute(
             """
-            SELECT ih.id, ih.created_at, ih.kind, ih.filename, ih.dataset_hash, ih.record_count,
+            SELECT ih.id, ih.created_at, ih.kind, ih.filename, ih.dataset_hash,
+                   ih.record_count, ih.owner_id, ih.workspace_id,
+                   u.email AS owner_email, u.full_name AS owner_name,
                    rs.permission, rs.created_at AS shared_at
             FROM report_shares rs
             JOIN insight_history ih ON ih.id = rs.report_id
+            LEFT JOIN users u ON u.id = ih.owner_id
             WHERE rs.shared_with_user_id = ? AND ih.kind = 'business_report'
             ORDER BY ih.id DESC
             LIMIT ? OFFSET ?
@@ -593,6 +630,112 @@ def list_shared_reports_for_user(user_id, limit=50, offset=0):
             FROM report_shares rs
             JOIN insight_history ih ON ih.id = rs.report_id
             WHERE rs.shared_with_user_id = ? AND ih.kind = 'business_report'
+            """,
+            (user_id,),
+        ).fetchone()["total"]
+    return {
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def create_dataset_share(dataset_id, workspace_id, shared_by, shared_with_user_id, permission="view"):
+    created_at = _now()
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO dataset_shares
+                    (dataset_id, workspace_id, shared_by, shared_with_user_id, permission, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(dataset_id, shared_with_user_id)
+                DO UPDATE SET permission=excluded.permission, shared_by=excluded.shared_by, created_at=excluded.created_at
+                """,
+                (dataset_id, workspace_id, shared_by, shared_with_user_id, permission, created_at),
+            )
+            row = connection.execute(
+                """
+                SELECT ds.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+                FROM dataset_shares ds
+                JOIN users u ON u.id = ds.shared_with_user_id
+                WHERE ds.dataset_id = ? AND ds.shared_with_user_id = ?
+                """,
+                (dataset_id, shared_with_user_id),
+            ).fetchone()
+    return dict(row) if row else None
+
+
+def list_dataset_shares(dataset_id):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT ds.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+            FROM dataset_shares ds
+            JOIN users u ON u.id = ds.shared_with_user_id
+            WHERE ds.dataset_id = ?
+            ORDER BY ds.id DESC
+            """,
+            (dataset_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_dataset_share(dataset_id, shared_with_user_id):
+    with closing(_connect()) as connection:
+        with connection:
+            cursor = connection.execute(
+                "DELETE FROM dataset_shares WHERE dataset_id = ? AND shared_with_user_id = ?",
+                (dataset_id, shared_with_user_id),
+            )
+    return cursor.rowcount > 0
+
+
+def delete_dataset_shares(dataset_id):
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                "DELETE FROM dataset_shares WHERE dataset_id = ?", (dataset_id,)
+            )
+
+
+def get_dataset_share(dataset_id, user_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM dataset_shares WHERE dataset_id = ? AND shared_with_user_id = ?",
+            (dataset_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def has_dataset_share(dataset_id, user_id):
+    return get_dataset_share(dataset_id, user_id) is not None
+
+
+def list_shared_datasets_for_user(user_id, limit=50, offset=0):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT ih.id, ih.created_at, ih.kind, ih.filename, ih.dataset_hash,
+                   ih.record_count, ih.owner_id, ih.workspace_id,
+                   u.email AS owner_email, u.full_name AS owner_name,
+                   ds.permission, ds.created_at AS shared_at
+            FROM dataset_shares ds
+            JOIN insight_history ih ON ih.id = ds.dataset_id
+            LEFT JOIN users u ON u.id = ih.owner_id
+            WHERE ds.shared_with_user_id = ? AND ih.kind = 'upload_analysis'
+            ORDER BY ih.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (user_id, limit, offset),
+        ).fetchall()
+        total = connection.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM dataset_shares ds
+            JOIN insight_history ih ON ih.id = ds.dataset_id
+            WHERE ds.shared_with_user_id = ? AND ih.kind = 'upload_analysis'
             """,
             (user_id,),
         ).fetchone()["total"]
