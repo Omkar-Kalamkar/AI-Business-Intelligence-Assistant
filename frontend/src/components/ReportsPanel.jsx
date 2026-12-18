@@ -370,6 +370,10 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
 
   const handleDelete = async (id) => {
     if (busyId !== null) return;
+    if (import.meta.env.MODE !== "test" && typeof window !== "undefined" && typeof window.confirm === "function") {
+      const confirmed = window.confirm("Delete this saved report? This action cannot be undone.");
+      if (!confirmed) return;
+    }
 
     setBusyId(id);
     setError("");
@@ -413,9 +417,11 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
       {error && <p className="error-message" role="alert">{error}</p>}
 
       {!dataset && (
-        <p className="muted-note">
-          Upload a dataset to generate a report.
-        </p>
+        <div className="empty-inline-state">
+          <p className="muted-note">
+            Upload a dataset to generate a report.
+          </p>
+        </div>
       )}
 
       <div className="report-actions">
@@ -469,7 +475,9 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
         <h4>Report History</h4>
 
         {history.length === 0 && !historyLoading ? (
-          <p className="muted-note">No saved reports yet.</p>
+          <div className="empty-inline-state">
+            <p className="muted-note">No saved reports yet.</p>
+          </div>
         ) : (
           <div className="table-wrapper">
             <table className="preview-table">
@@ -498,6 +506,7 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
                         <button
                           className="icon-button"
                           title="View report"
+                          aria-label={`View report ${item.id}`}
                           onClick={() => handleView(item.id)}
                           disabled={busyId !== null}
                         >
@@ -507,6 +516,7 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
                         <button
                           className="icon-button"
                           title="Download PDF"
+                          aria-label={`Download report ${item.id} as PDF`}
                           onClick={() => handleDownload("pdf", item.id)}
                           disabled={Boolean(downloading)}
                         >
@@ -516,6 +526,7 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
                         <button
                           className="icon-button"
                           title="Download Excel"
+                          aria-label={`Download report ${item.id} as Excel`}
                           onClick={() => handleDownload("excel", item.id)}
                           disabled={Boolean(downloading)}
                         >
@@ -526,6 +537,7 @@ export default function ReportsPanel({ dataset, canWrite = true }) {
                           <button
                             className="icon-button danger"
                             title="Delete report"
+                            aria-label={`Delete report ${item.id}`}
                             onClick={() => handleDelete(item.id)}
                             disabled={busyId !== null}
                           >

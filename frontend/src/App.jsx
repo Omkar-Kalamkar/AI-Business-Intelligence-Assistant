@@ -1,5 +1,5 @@
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   BarChart,
@@ -29,7 +29,9 @@ import {
   MessageCircle,
   Lightbulb,
   History,
-  Bell
+  Bell,
+  Menu,
+  X
 } from "lucide-react";
 
 import { api, downloadReport, getApiError } from "./api";
@@ -68,6 +70,7 @@ function App() {
   const insightsRequest = useRef(false);
   const chatRequest = useRef(false);
   const compareRequest = useRef(false);
+  const chatEndRef = useRef(null);
 
   const [insights, setInsights] = useState(null);
   const [insightsLoading, setInsightsLoading] = useState(false);
@@ -75,6 +78,7 @@ function App() {
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
   const [activeNav, setActiveNav] = useState("dashboard");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // Chatbot states
   const [question, setQuestion] = useState("");
@@ -87,9 +91,17 @@ function App() {
   const [item2, setItem2] = useState("Laptop");
   const [comparison, setComparison] = useState(null);
   const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState("");
+
+  useEffect(() => {
+    if (typeof chatEndRef.current?.scrollIntoView === "function") {
+      chatEndRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [chatHistory, chatLoading]);
 
   const scrollToSection = (id, navKey) => {
     setActiveNav(navKey);
+    setSidebarOpen(false);
 
     if (id === "top") {
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -217,26 +229,26 @@ function App() {
     if (compareLoading || compareRequest.current) return;
 
     if (!data) {
-      setError("Please upload a dataset first.");
+      setCompareError("Please upload a dataset first.");
       return;
     }
 
-    if (!item1.trim() || !item2.trim()) {
-      setError("Please enter both items to compare.");
+    const left = item1.trim();
+    const right = item2.trim();
+
+    if (!left || !right) {
+      setCompareError("Please enter both items to compare.");
       return;
     }
 
-    if (
-      item1.trim().toLowerCase() ===
-      item2.trim().toLowerCase()
-    ) {
-      setError("Please select two different items.");
+    if (left.toLowerCase() === right.toLowerCase()) {
+      setCompareError("Please select two different items.");
       return;
     }
 
     compareRequest.current = true;
     setCompareLoading(true);
-    setError("");
+    setCompareError("");
     setComparison(null);
 
     try {
@@ -244,18 +256,16 @@ function App() {
         "/compare",
         {
           dimension: dimension,
-          item1: item1.trim(),
-          item2: item2.trim()
+          item1: left,
+          item2: right
         }
       );
 
       setComparison(response.data);
-
     } catch (err) {
-      setError(
+      setCompareError(
         getApiError(err, "Unable to compare the selected items.")
       );
-
     } finally {
       compareRequest.current = false;
       setCompareLoading(false);
@@ -304,101 +314,148 @@ function App() {
 
   return (
     <div className="dashboard">
+      <button
+        type="button"
+        className="mobile-sidebar-toggle"
+        aria-label={sidebarOpen ? "Close navigation menu" : "Open navigation menu"}
+        aria-expanded={sidebarOpen}
+        aria-controls="app-sidebar"
+        onClick={() => setSidebarOpen((open) => !open)}
+      >
+        {sidebarOpen ? <X size={20} /> : <Menu size={20} />}
+        <span>Menu</span>
+      </button>
+
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-overlay"
+          aria-label="Close navigation menu"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
 
       {/* SIDEBAR */}
-      <aside className="sidebar">
+      <aside id="app-sidebar" className={`sidebar ${sidebarOpen ? "is-open" : ""}`}>
+        <div className="sidebar-brand">
+          <span className="sidebar-brand-icon">
+            <BrainCircuit size={22} />
+          </span>
+          <div>
+            <h2>InsightAI</h2>
+            <p>Business Intelligence</p>
+          </div>
+        </div>
 
-        <h2>
-          <BrainCircuit />
-          InsightAI
-        </h2>
-
-        <nav>
-          <p
-            className={activeNav === "dashboard" ? "active" : ""}
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          <span className="nav-section-label">Workspace</span>
+          <button
+            type="button"
+            className={`nav-item ${activeNav === "dashboard" ? "active" : ""}`}
             onClick={() => scrollToSection("top", "dashboard")}
           >
-            <LayoutDashboard />
-            Dashboard
-          </p>
+            <LayoutDashboard size={18} />
+            <span>Dashboard</span>
+          </button>
 
-          <a className="nav-link" href="/workspace">
-            <LayoutDashboard />
-            My Workspace
+          <a className="nav-item nav-link" href="/workspace" onClick={() => setSidebarOpen(false)}>
+            <LayoutDashboard size={18} />
+            <span>My Workspace</span>
           </a>
 
-          <a className="nav-link" href="/workspace/datasets">
-            <Database />
-            My Datasets
+          <a className="nav-item nav-link" href="/workspace/datasets" onClick={() => setSidebarOpen(false)}>
+            <Database size={18} />
+            <span>My Datasets</span>
           </a>
 
-          <a className="nav-link" href="/workspace/reports">
-            <FileBarChart />
-            My Reports
+          <a className="nav-item nav-link" href="/workspace/reports" onClick={() => setSidebarOpen(false)}>
+            <FileBarChart size={18} />
+            <span>My Reports</span>
           </a>
 
-          <a className="nav-link" href="/workspace/shared">
-            <Share2 />
-            Shared With Me
+          <a className="nav-item nav-link" href="/workspace/shared" onClick={() => setSidebarOpen(false)}>
+            <Share2 size={18} />
+            <span>Shared With Me</span>
           </a>
 
-          <p
-            className={activeNav === "insights" ? "active" : ""}
-            onClick={() =>
-              scrollToSection("business-insights", "insights")
-            }
+          <span className="nav-section-label">Analytics</span>
+          <button
+            type="button"
+            className={`nav-item ${activeNav === "insights" ? "active" : ""}`}
+            onClick={() => scrollToSection("business-insights", "insights")}
           >
-            <Lightbulb />
-            Business Insights
-          </p>
+            <Lightbulb size={18} />
+            <span>Business Insights</span>
+          </button>
 
-          <p
-            className={activeNav === "history" ? "active" : ""}
-            onClick={() =>
-              scrollToSection("insight-history", "history")
-            }
+          <button
+            type="button"
+            className={`nav-item ${activeNav === "history" ? "active" : ""}`}
+            onClick={() => scrollToSection("insight-history", "history")}
           >
-            <History />
-            Insight History
-          </p>
+            <History size={18} />
+            <span>Insight History</span>
+          </button>
 
-          <p>
-            <TrendingUp />
-            Analytics
-          </p>
+          <button
+            type="button"
+            className={`nav-item ${activeNav === "analytics" ? "active" : ""}`}
+            onClick={() => scrollToSection("analytics-overview", "analytics")}
+          >
+            <TrendingUp size={18} />
+            <span>Analytics</span>
+          </button>
 
-          <p
-            className={activeNav === "reports" ? "active" : ""}
+          <button
+            type="button"
+            className={`nav-item ${activeNav === "reports" ? "active" : ""}`}
             onClick={() => scrollToSection("reports", "reports")}
           >
-            <FileBarChart />
-            Reports
-          </p>
+            <FileBarChart size={18} />
+            <span>Reports</span>
+          </button>
 
           {canWriteAction && (
-            <p onClick={() => fileInput.current?.click()}>
-              <Upload />
-              Upload Data
-            </p>
+            <button
+              type="button"
+              className="nav-item"
+              onClick={() => {
+                setSidebarOpen(false);
+                fileInput.current?.click();
+              }}
+            >
+              <Upload size={18} />
+              <span>Upload Data</span>
+            </button>
           )}
 
           {auth?.user?.role === "admin" && (
-            <a href="/admin/users">Manage Users</a>
+            <>
+              <span className="nav-section-label">Administration</span>
+              <a className="nav-item nav-link" href="/admin/users" onClick={() => setSidebarOpen(false)}>
+                <Users size={18} />
+                <span>Manage Users</span>
+              </a>
+            </>
           )}
         </nav>
 
         <div className="sidebar-footer">
           {auth?.user ? (
             <>
-              <span className="role-badge">{auth.user.role}</span>
-              <span className="sidebar-email">{auth.user.email}</span>
-              <a href="/profile">Profile</a>
+              <div className="sidebar-user">
+                <span className="sidebar-user-name">{auth.user.full_name || "User"}</span>
+                <span className="sidebar-email">{auth.user.email}</span>
+              </div>
+              <div className="sidebar-footer-row">
+                <span className="role-badge">{auth.user.role}</span>
+                <a className="sidebar-profile-link" href="/profile" onClick={() => setSidebarOpen(false)}>Profile</a>
+              </div>
             </>
           ) : (
-            "AI Business Intelligence"
+            <span className="sidebar-email">AI Business Intelligence</span>
           )}
         </div>
-
       </aside>
 
       {/* MAIN CONTENT */}
@@ -406,17 +463,16 @@ function App() {
 
         {/* NAVBAR */}
         <header className="navbar">
-
-          <div>
+          <div className="navbar-title">
+            <p className="eyebrow">InsightAI Platform</p>
             <h1>Business Dashboard</h1>
-
-            <p>
-              Welcome to your AI-powered analytics platform.
+            <p className="navbar-subtitle">
+              Monitor performance, detect anomalies, and turn data into decisions.
             </p>
-
             {data && (
-              <p>
-                Dataset: {data.filename}
+              <p className="dataset-pill" title={data.filename}>
+                <Database size={14} />
+                <span>Dataset: {data.filename}</span>
               </p>
             )}
           </div>
@@ -428,18 +484,19 @@ function App() {
               ref={fileInput}
               onChange={handleUpload}
               hidden
+              aria-label="Upload dataset file"
             />
 
             {alertCount > 0 && (
               <button
+                type="button"
                 className="alert-bell"
-                title={`${alertCount} KPI alert(s) — click to review`}
-                onClick={() =>
-                  scrollToSection("kpi-alerts", "insights")
-                }
+                aria-label={`${alertCount} KPI alert${alertCount === 1 ? "" : "s"}. Open alerts.`}
+                title={`${alertCount} KPI alert(s) - click to review`}
+                onClick={() => scrollToSection("kpi-alerts", "insights")}
               >
                 <Bell size={20} />
-                <span className="alert-bell-count">
+                <span className="alert-bell-count" aria-hidden="true">
                   {alertCount}
                 </span>
               </button>
@@ -447,6 +504,7 @@ function App() {
 
             {canWriteAction && (
               <button
+                type="button"
                 className="upload-button"
                 onClick={() => fileInput.current?.click()}
                 disabled={loading}
@@ -458,43 +516,55 @@ function App() {
 
             {auth?.user && (
               <div className="user-chip">
-                <span>{auth.user.full_name || auth.user.email}</span>
-                <span className="role-badge" title={`Role: ${String(auth.user.role || "").toUpperCase()}`}>
-                  {String(auth.user.role || "").toUpperCase()}
-                </span>
-                <button className="secondary-button" onClick={handleLogout}>
+                <div className="user-chip-meta">
+                  <span className="user-chip-name">{auth.user.full_name || auth.user.email}</span>
+                  <span className="role-badge" title={`Role: ${String(auth.user.role || "").toUpperCase()}`}>
+                    {String(auth.user.role || "").toUpperCase()}
+                  </span>
+                </div>
+                <button type="button" className="secondary-button" onClick={handleLogout}>
                   Log out
                 </button>
               </div>
             )}
           </div>
-
         </header>
 
         {(error || insightsError || reportError) && (
-          <div className="error-message" role="alert">
-            {[error, insightsError, reportError]
-              .filter(Boolean)
-              .map((message, index) => (
-                <p key={index}>{message}</p>
-              ))}
+          <div className="status-banner status-banner-error" role="alert">
+            {[error, insightsError, reportError].filter(Boolean).map((message, index) => (
+              <p key={index}>{message}</p>
+            ))}
           </div>
         )}
 
         {loading && (
-          <p className="muted-note" role="status">
-            Uploading and analyzing your dataset...
-          </p>
+          <div className="status-banner status-banner-info" role="status" aria-live="polite">
+            <span className="spinner" aria-hidden="true" />
+            <span>Uploading and analyzing your dataset...</span>
+          </div>
         )}
 
         {!data && !loading && (
-          <div className="chart-card">
+          <div className="chart-card empty-state-card">
+            <div className="empty-state-icon">
+              <Upload size={28} />
+            </div>
             <h3>Welcome to InsightAI</h3>
-
-            <p>
-              Upload a CSV or Excel dataset to generate
-              your business analytics dashboard.
+            <p className="muted-note">
+              Upload a CSV or Excel dataset to generate your business analytics dashboard,
+              KPIs, comparisons, and AI-powered recommendations.
             </p>
+            {canWriteAction && (
+              <button
+                type="button"
+                className="upload-button"
+                onClick={() => fileInput.current?.click()}
+              >
+                <Upload size={18} />
+                Upload your first dataset
+              </button>
+            )}
           </div>
         )}
 
@@ -502,7 +572,7 @@ function App() {
         {summary && (
           <>
             {/* KPI CARDS */}
-            <section className="stats-grid">
+            <section id="analytics-overview" className="stats-grid" aria-label="Key performance indicators">
 
               <Stat
                 title="Total Revenue"
@@ -653,15 +723,18 @@ function App() {
 
             {/* ADVANCED BUSINESS INSIGHTS */}
             {insightsLoading && (
-              <p className="muted-note" role="status">
-                Detecting anomalies and generating insights...
-              </p>
+              <div className="status-banner status-banner-info" role="status" aria-live="polite">
+                <span className="spinner" aria-hidden="true" />
+                <span>Detecting anomalies and generating insights...</span>
+              </div>
             )}
 
             {!insightsLoading && !insights && (
-              <p className="muted-note">
-                Advanced insights are not available for this dataset.
-              </p>
+              <div className="chart-card">
+                <p className="muted-note">
+                  Advanced insights are not available for this dataset yet.
+                </p>
+              </div>
             )}
 
             <BusinessInsights
@@ -714,124 +787,185 @@ function App() {
 
 
         {/* DATASET COMPARISON SECTION */}
-        <section className="comparison-container">
-
-          <h2>Compare Business Performance</h2>
-
-          <div className="comparison-controls">
-
-            <select
-              value={dimension}
-              onChange={(e) => {
-                setDimension(e.target.value);
-                setComparison(null);
-
-                if (e.target.value === "product") {
-                  setItem1("Mobile");
-                  setItem2("Laptop");
-                } else {
-                  setItem1("North");
-                  setItem2("South");
-                }
-              }}
-            >
-              <option value="product">Compare Products</option>
-              <option value="region">Compare Regions</option>
-            </select>
-
-            <input
-              type="text"
-              placeholder="Enter first item"
-              value={item1}
-              onChange={(e) => setItem1(e.target.value)}
-            />
-
-            <input
-              type="text"
-              placeholder="Enter second item"
-              value={item2}
-              onChange={(e) => setItem2(e.target.value)}
-            />
-
-            <button
-              onClick={handleCompare}
-              disabled={compareLoading || !data}
-            >
-              {compareLoading ? "Comparing..." : "Compare"}
-            </button>
-
+        <section className="comparison-container chart-card">
+          <div className="section-block-header">
+            <div>
+              <p className="eyebrow">Performance analysis</p>
+              <h2>Compare Business Performance</h2>
+              <p className="muted-note">Compare two products or regions side by side.</p>
+            </div>
           </div>
 
-          {comparison && (
-            <div className="comparison-result">
+          <div className="comparison-controls">
+            <label className="field-group">
+              <span className="field-label">Dimension</span>
+              <select
+                className="field-input"
+                value={dimension}
+                onChange={(e) => {
+                  setDimension(e.target.value);
+                  setComparison(null);
+                  setCompareError("");
+                  if (e.target.value === "product") {
+                    setItem1("Mobile");
+                    setItem2("Laptop");
+                  } else {
+                    setItem1("North");
+                    setItem2("South");
+                  }
+                }}
+              >
+                <option value="product">Products</option>
+                <option value="region">Regions</option>
+              </select>
+            </label>
 
-              <h3>Comparison Result</h3>
+            <label className="field-group">
+              <span className="field-label">First {dimension}</span>
+              <input
+                className="field-input"
+                type="text"
+                placeholder={dimension === "product" ? "e.g. Mobile" : "e.g. North"}
+                value={item1}
+                onChange={(e) => {
+                  setItem1(e.target.value);
+                  if (compareError) setCompareError("");
+                }}
+              />
+            </label>
 
-              {comparison.comparison.map((item) => (
-                <p key={item.name}>
-                  <strong>{item.name}:</strong>{" "}
-                  {money(item.sales)}
-                </p>
-              ))}
+            <label className="field-group">
+              <span className="field-label">Second {dimension}</span>
+              <input
+                className="field-input"
+                type="text"
+                placeholder={dimension === "product" ? "e.g. Laptop" : "e.g. South"}
+                value={item2}
+                onChange={(e) => {
+                  setItem2(e.target.value);
+                  if (compareError) setCompareError("");
+                }}
+              />
+            </label>
 
-              <p>
-                <strong>Difference:</strong>{" "}
-                {money(comparison.difference)}
-              </p>
-
-              <p>
-                <strong>Higher Performer:</strong>{" "}
-                {comparison.higher_performer}
-              </p>
-
+            <div className="field-group field-group-action">
+              <span className="field-label" aria-hidden="true">&nbsp;</span>
+              <button
+                type="button"
+                className="upload-button compare-button"
+                onClick={handleCompare}
+                disabled={compareLoading || !data}
+              >
+                {compareLoading ? (
+                  <>
+                    <span className="spinner spinner-light" aria-hidden="true" />
+                    Comparing...
+                  </>
+                ) : (
+                  "Compare"
+                )}
+              </button>
             </div>
+          </div>
+
+          {compareError && (
+            <p className="inline-error" role="alert">{compareError}</p>
           )}
 
+          {!data && (
+            <p className="muted-note">Upload a dataset to enable comparisons.</p>
+          )}
+
+          {comparison && (
+            <div className="comparison-result" aria-live="polite">
+              <h3>Comparison result</h3>
+              <div className="comparison-metrics">
+                {(comparison.comparison || []).map((item) => (
+                  <div className="comparison-metric" key={item.name}>
+                    <span className="comparison-metric-label">{item.name}</span>
+                    <strong className="comparison-metric-value">{money(item.sales)}</strong>
+                  </div>
+                ))}
+                <div className="comparison-metric">
+                  <span className="comparison-metric-label">Difference</span>
+                  <strong className="comparison-metric-value">{money(comparison.difference)}</strong>
+                </div>
+              </div>
+              <p className="comparison-winner">
+                <span className="comparison-winner-label">Higher performer</span>
+                <span className="comparison-winner-name">{comparison.higher_performer}</span>
+              </p>
+            </div>
+          )}
         </section>
 
         {/* AI CHATBOT */}
-        <section className="chatbot-container">
+        <section className="chatbot-container chart-card">
+          <div className="section-block-header">
+            <div>
+              <p className="eyebrow">AI assistant</p>
+              <h2 className="chatbot-title">
+                <MessageCircle size={22} />
+                AI Business Assistant
+              </h2>
+              <p className="muted-note">Ask questions about your uploaded sales data in plain language.</p>
+            </div>
+          </div>
 
-          <h2>
-            <MessageCircle size={22} />
-            AI Business Assistant
-          </h2>
-
-          <div className="chat-history">
-
-            {chatHistory.length === 0 && (
-              <p>
-                Ask me anything about your sales data!
-              </p>
+          <div className="chat-history" aria-live="polite" aria-label="Conversation history">
+            {chatHistory.length === 0 && !chatLoading && (
+              <div className="chat-empty-state">
+                <p className="chat-empty-title">Try asking a question</p>
+                <div className="chat-suggestions">
+                  {[
+                    "Which product generated the highest sales?",
+                    "What is the total profit?",
+                    "Summarize the key trends in this dataset."
+                  ].map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      className="chat-suggestion"
+                      onClick={() => setQuestion(suggestion)}
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
 
             {chatHistory.map((chat, index) => (
-              <div
-                key={index}
-                className="chat-message"
-              >
-                <p>
-                  <strong>You:</strong> {chat.question}
-                </p>
-
-                <p>
-                  <strong>AI:</strong> {chat.answer}
-                </p>
+              <div key={index} className="chat-exchange">
+                <div className="chat-message chat-message-user">
+                  <span className="chat-message-label">You</span>
+                  <p>{chat.question}</p>
+                </div>
+                <div className="chat-message chat-message-ai">
+                  <span className="chat-message-label">InsightAI</span>
+                  <p>{chat.answer}</p>
+                </div>
               </div>
             ))}
 
             {chatLoading && (
-              <p>
-                AI is analyzing your question...
-              </p>
+              <div className="chat-message chat-message-ai chat-message-loading">
+                <span className="chat-message-label">InsightAI</span>
+                <p className="chat-typing">
+                  <span className="spinner" aria-hidden="true" />
+                  Analyzing your question...
+                </p>
+              </div>
             )}
-
+            <div ref={chatEndRef} />
           </div>
 
           {/* CHAT INPUT */}
           <div className="chat-input">
-
+            <label className="sr-only" htmlFor="chat-question">Ask a question about your data</label>
             <input
+              id="chat-question"
+              className="field-input"
               type="text"
               placeholder="Ask a question about your data..."
               value={question}
@@ -842,17 +976,16 @@ function App() {
                 }
               }}
             />
-
             <button
+              type="button"
+              className="upload-button chat-send-button"
               onClick={handleAsk}
               disabled={!question.trim() || chatLoading}
             >
               <Send size={16} />
               {chatLoading ? "Thinking..." : "Send"}
             </button>
-
           </div>
-
         </section>
 
         <ReportsPanel

@@ -85,6 +85,10 @@ export default function HistoryPanel({ canWrite = true }) {
 
   const deleteInsight = async (id) => {
     if (deletingId !== null) return;
+    if (import.meta.env.MODE !== "test" && typeof window !== "undefined" && typeof window.confirm === "function") {
+      const confirmed = window.confirm("Delete this saved insight? This action cannot be undone.");
+      if (!confirmed) return;
+    }
 
     setDeletingId(id);
     setError("");
@@ -141,12 +145,14 @@ export default function HistoryPanel({ canWrite = true }) {
         references. Select an entry to revisit it.
       </p>
 
-      {error && <p className="error-message">{error}</p>}
+      {error && <p className="error-message" role="alert">{error}</p>}
 
       {items.length === 0 && !loading ? (
-        <p className="muted-note">
-          No saved insights yet. Upload a dataset to create one.
-        </p>
+        <div className="empty-inline-state">
+          <p className="muted-note">
+            No saved insights yet. Upload a dataset to create one.
+          </p>
+        </div>
       ) : (
         <div className="table-wrapper">
           <table className="preview-table">
@@ -177,6 +183,7 @@ export default function HistoryPanel({ canWrite = true }) {
                       <button
                         className="icon-button"
                         title="View insight"
+                        aria-label={`View insight for ${item.filename}`}
                         onClick={() => viewInsight(item.id)}
                         disabled={detailLoading}
                       >
@@ -186,6 +193,7 @@ export default function HistoryPanel({ canWrite = true }) {
                       <button
                         className="icon-button"
                         title="Download PDF report"
+                        aria-label={`Download PDF report for ${item.filename}`}
                         onClick={() => downloadInsightReport(item.id)}
                         disabled={reportingId !== null}
                       >
@@ -196,6 +204,7 @@ export default function HistoryPanel({ canWrite = true }) {
                         <button
                           className="icon-button danger"
                           title="Delete insight"
+                          aria-label={`Delete insight for ${item.filename}`}
                           onClick={() => deleteInsight(item.id)}
                           disabled={deletingId !== null}
                         >
@@ -212,7 +221,7 @@ export default function HistoryPanel({ canWrite = true }) {
       )}
 
       {detailLoading && (
-        <p className="muted-note">Loading saved insight...</p>
+        <p className="muted-note" role="status">Loading saved insight...</p>
       )}
 
       {selected && isFullInsight && (
