@@ -1,7 +1,111 @@
 import pandas as pd
 
 
+def _format_value(value):
+    try:
+        return f"{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _finding_items(key_findings):
+    if isinstance(key_findings, dict):
+        return key_findings.get("items") or []
+    if isinstance(key_findings, list):
+        return key_findings
+    return []
+
+
 def _answer_from_insights(question, insights):
+    if any(word in question for word in [
+        "forecast", "predict", "projection", "next period", "future"
+    ]):
+        forecast = insights.get("forecast") or {}
+        if not forecast.get("available"):
+            return (
+                "Forecasting is not available for this dataset. "
+                + str(forecast.get("message", "")).strip()
+            )
+
+        forecasts = forecast.get("forecasts") or []
+        if not forecasts:
+            return "Forecast data is not available for this dataset."
+
+        parts = []
+        for item in forecasts[:2]:
+            if not isinstance(item, dict):
+                continue
+            label = item.get("label") or item.get("metric") or "Metric"
+            next_period = item.get("next_period")
+            next_predicted = item.get("next_predicted")
+            if next_period is None or next_predicted is None:
+                upcoming = item.get("forecast") or []
+                if upcoming and isinstance(upcoming[0], dict):
+                    next_period = upcoming[0].get("period")
+                    next_predicted = upcoming[0].get("predicted")
+            if next_period is None or next_predicted is None:
+                continue
+            parts.append(
+                f"{label} forecast for {next_period} is "
+                f"{_format_value(next_predicted)} "
+                f"(directional estimate, {item.get('confidence', 'low')} confidence)."
+            )
+
+        if not parts:
+            return "Forecast data is not available for this dataset."
+        return " ".join(parts)
+
+    if any(word in question for word in [
+        "correlation", "relationship", "related"
+    ]):
+        correlations = insights.get("correlations") or {}
+        items = correlations.get("items") or []
+        if not items:
+            return "No notable numeric correlations were found in the uploaded data."
+
+        item = items[0]
+        coefficient = item.get("coefficient")
+        if coefficient is not None:
+            coefficient_text = _format_value(coefficient)
+        else:
+            coefficient_text = "unavailable"
+        return (
+            f"Strongest observed correlation: {item.get('column_a')} vs "
+            f"{item.get('column_b')} (r={coefficient_text}). "
+            "This is correlation, not proven causation."
+        )
+
+    if any(word in question for word in [
+        "summary", "executive", "overview", "findings", "key findings"
+    ]):
+        narrative = str(insights.get("executive_summary_text") or "").strip()
+        items = _finding_items(insights.get("key_findings"))
+        if narrative:
+            parts = [f"Executive summary: {narrative}"]
+            if items:
+                highlights = []
+                for item in items[:3]:
+                    if not isinstance(item, dict):
+                        continue
+                    title = item.get("title")
+                    detail = item.get("detail")
+                    if title and detail:
+                        highlights.append(f"{title}: {detail}")
+                if highlights:
+                    parts.append("Key findings: " + "; ".join(highlights))
+            return " ".join(parts)
+        if items:
+            highlights = []
+            for item in items[:3]:
+                if not isinstance(item, dict):
+                    continue
+                title = item.get("title")
+                detail = item.get("detail")
+                if title and detail:
+                    highlights.append(f"{title}: {detail}")
+            if highlights:
+                return "Key findings: " + "; ".join(highlights)
+
     if any(word in question for word in [
         "anomal", "unusual", "outlier", "abnormal"
     ]):
@@ -69,12 +173,27 @@ def _answer_from_insights(question, insights):
 
         lines = ["Top recommendations:"]
         for item in recommendations[:3]:
-            lines.append(
-                f"- {item['title']}: {item['recommendation']} "
-                f"(Reason: {item['reason']})"
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title") or "Recommendation"
+            observation = (
+                item.get("observation")
+                or item.get("reason")
+                or item.get("recommendation")
+                or "Review this area."
             )
+            action = (
+                item.get("suggested_action")
+                or item.get("recommendation")
+                or "Review the supporting data and define an action."
+            )
+            line = f"- {title}: {observation} Suggested action: {action}."
+            impact = item.get("expected_impact")
+            if impact:
+                line += f" Expected impact (estimate): {impact}"
+            lines.append(line)
 
-        return "\n".join(lines)
+        return "\n".join(lines) if len(lines) > 1 else "No recommendations have been generated yet."
 
     if "root cause" in question or "why" in question:
         root_cause = insights.get("root_cause") or {}
@@ -89,9 +208,21 @@ def _answer_from_insights(question, insights):
     return None
 
 
-def answer_question(df, question, insights=None):
+def answer_question(df, question, insights=None, history=None):
 
-    question = question.lower().strip()
+    raw_question = (question or "").strip()
+    question = raw_question.lower().strip()
+    history = history or []
+
+    followup_markers = ["that", "it", "this", "those", "them", "same", "previous", "above"]
+    if history and any(m in question for m in followup_markers):
+        last_user = ""
+        for msg in reversed(history):
+            if str(msg.get("role", "")).lower() == "user" and msg.get("content"):
+                last_user = str(msg.get("content")).lower()
+                break
+        if last_user:
+            question = (question + " " + last_user).strip()
 
     if insights:
         insight_answer = _answer_from_insights(question, insights)
@@ -237,8 +368,8 @@ def answer_question(df, question, insights=None):
 
     else:
         return (
-            "I can answer questions about total sales, profit, "
-            "average sales, top products, regions, quantity, "
-            "orders and dataset information. "
-            "Please try one of these questions."
+            "I can answer questions about KPIs (sales, profit, quantity), "
+            "trends, anomalies, root-cause drivers, correlations, forecasts "
+            "and recommendations. Answers are dataset-grounded, and I do not "
+            "invent numbers that are not present in the uploaded data."
         )

@@ -8,6 +8,24 @@ def _evidence(label, value, fmt="number"):
     return {"label": label, "value": value, "format": fmt}
 
 
+
+
+def _normalize(recommendations):
+    out = []
+    for rec in recommendations:
+        if not isinstance(rec, dict):
+            continue
+        observation = rec.get("observation") or rec.get("reason") or rec.get("text") or "Review this area."
+        action = rec.get("suggested_action") or rec.get("recommendation") or rec.get("text") or "Review the supporting data and define an owner/action plan."
+        impact = rec.get("expected_impact") or "Potential business improvement (estimate; validate with experiment)."
+        support = rec.get("supporting_data") or rec.get("evidence") or {}
+        rec["observation"] = observation
+        rec["suggested_action"] = action
+        rec["expected_impact"] = impact
+        rec["supporting_data"] = support
+        rec.setdefault("text", rec.get("recommendation") or observation)
+        out.append(rec)
+    return out
 def generate_recommendations(analysis, anomalies=None, trends=None,
                              root_cause=None, alerts=None):
     recommendations = []
@@ -345,4 +363,4 @@ def generate_recommendations(analysis, anomalies=None, trends=None,
         })
 
     recommendations.sort(key=lambda item: PRIORITY_RANK[item["priority"]])
-    return recommendations[:MAX_RECOMMENDATIONS]
+    return _normalize(recommendations)[:MAX_RECOMMENDATIONS]

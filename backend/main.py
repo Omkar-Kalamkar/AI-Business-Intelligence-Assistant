@@ -27,6 +27,8 @@ from data_processing import (
 from excel_report import build_excel_report
 from kpi_alerts import generate_kpi_alerts
 from recommendations import generate_recommendations
+from forecasting import generate_forecast
+from insights_engine import build_executive_summary, compute_correlations, compute_key_findings
 from report import build_pdf_report
 from reporting import (
     ReportValidationError,
@@ -140,8 +142,14 @@ def _report_filename(filename, extension, report_id=None):
     return f"{safe[:60]}{suffix}.{extension}"
 
 
+class ChatMessage(BaseModel):
+    role: str = Field(min_length=1, max_length=20)
+    content: str = Field(min_length=1, max_length=4000)
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
 
 class CompareRequest(BaseModel):
@@ -356,15 +364,18 @@ async def ask_question(
         )
 
     try:
+        history = [m.model_dump() for m in (request.history or [])][-10:]
         answer = answer_question(
             state.df,
             request.question,
-            insights=state.insights
+            insights=state.insights,
+            history=history,
         )
 
         return {
             "question": request.question,
-            "answer": answer
+            "answer": answer,
+            "context_used": bool(state.insights),
         }
 
     except HTTPException:
@@ -446,6 +457,33 @@ def _build_insights(state, owner_id, workspace_id, save=True):
         alerts=alerts,
     )
 
+    forecast = generate_forecast(df)
+    correlations = compute_correlations(df)
+    key_findings = compute_key_findings(
+        df,
+        analysis,
+        anomalies=anomalies,
+        trends=trends,
+        root_cause=root_cause,
+        forecast=forecast,
+    )
+    if correlations.get("available") and correlations.get("items"):
+        top = correlations["items"][0]
+        key_findings.setdefault("items", []).insert(0, {
+            "title": "Top correlation (not causation)",
+            "detail": f"{top['column_a']} vs {top['column_b']} shows {top['strength']} {top['direction']} correlation (r={top['coefficient']}). Correlation does not prove causation."
+        })
+        key_findings["available"] = True
+    executive_summary_text = build_executive_summary(
+        state.meta["filename"],
+        analysis,
+        anomalies=anomalies,
+        trends=trends,
+        root_cause=root_cause,
+        forecast=forecast,
+        correlations=correlations,
+    )
+
     payload = {
         "dataset_id": state.meta["dataset_id"],
         "filename": state.meta["filename"],
@@ -457,6 +495,11 @@ def _build_insights(state, owner_id, workspace_id, save=True):
         "root_cause": root_cause,
         "kpi_alerts": alerts,
         "recommendations": recommendations,
+        "forecast": forecast,
+        "correlations": correlations,
+        "key_findings": key_findings,
+        "executive_summary_text": executive_summary_text,
+        "analysis": analysis,
     }
 
     insight_id = None
@@ -536,6 +579,30 @@ def business_insights(
             detail="Unable to generate business insights right now."
         )
 
+
+
+@app.get("/forecast")
+def get_forecast(
+    horizon: int = Query(default=3, ge=1, le=6),
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    state = _dataset_states.get(_state_key(current_user["id"], ws_id), DatasetState())
+    _require_dataset(state)
+    try:
+        if state.insights and state.insights.get("forecast") and int(state.insights.get("forecast", {}).get("horizon", horizon)) == horizon:
+            return state.insights["forecast"]
+        result = generate_forecast(state.df, horizon=horizon)
+        if state.insights is None:
+            state.insights = {}
+        state.insights["forecast"] = result
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Forecast generation failed")
+        raise HTTPException(status_code=500, detail=f"Failed to generate forecast: {str(e)}")
 
 @app.get("/report")
 def download_report(

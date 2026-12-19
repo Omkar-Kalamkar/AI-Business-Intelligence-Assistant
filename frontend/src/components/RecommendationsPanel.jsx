@@ -23,39 +23,57 @@ export default function RecommendationsPanel({ recommendations }) {
       </p>
 
       <div className="recommendation-cards">
-        {recommendations.map((item) => (
-          <div
-            key={item.id}
-            className={`recommendation-card priority-${item.priority}`}
-          >
-            <div className="recommendation-header">
-              <h4>{item.title}</h4>
-              <span className={`priority-badge priority-${item.priority}`}>
-                {PRIORITY_LABELS[item.priority] || item.priority}
-              </span>
-            </div>
+        {recommendations.map((item, index) => {
+          const evidence = Array.isArray(item.evidence)
+            ? item.evidence
+            : Array.isArray(item.supporting_data)
+              ? item.supporting_data
+              : [];
 
-            <p>{item.recommendation}</p>
-
-            <p className="recommendation-reason">
-              <strong>Why:</strong> {item.reason}
-            </p>
-
-            {item.evidence.length > 0 && (
-              <div className="evidence-chips">
-                {item.evidence.map((evidence) => (
-                  <span
-                    key={evidence.label}
-                    className="evidence-chip"
-                  >
-                    {evidence.label}:{" "}
-                    <strong>{formatEvidence(evidence)}</strong>
-                  </span>
-                ))}
+          return (
+            <div
+              key={item.id || index}
+              className={`recommendation-card priority-${item.priority}`}
+            >
+              <div className="recommendation-header">
+                <h4>{item.title}</h4>
+                <span className={`priority-badge priority-${item.priority}`}>
+                  {PRIORITY_LABELS[item.priority] || item.priority}
+                </span>
               </div>
-            )}
-          </div>
-        ))}
+
+              <p>
+                <strong>Suggested action:</strong>{" "}
+                {item.suggested_action || item.recommendation}
+              </p>
+
+              <p className="recommendation-reason">
+                <strong>Observation:</strong> {item.observation || item.reason}
+              </p>
+
+              {item.expected_impact && (
+                <p className="recommendation-reason">
+                  <strong>Expected impact (estimate):</strong>{" "}
+                  {item.expected_impact}
+                </p>
+              )}
+
+              {evidence.length > 0 && (
+                <div className="evidence-chips">
+                  {evidence.map((evidenceItem) => (
+                    <span
+                      key={evidenceItem.label}
+                      className="evidence-chip"
+                    >
+                      {evidenceItem.label}:{" "}
+                      <strong>{formatEvidence(evidenceItem)}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

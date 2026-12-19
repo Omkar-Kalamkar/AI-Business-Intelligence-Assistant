@@ -4,6 +4,7 @@ import App from "./App";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import { ROLES } from "./auth/authContext";
 import AdminUsersPage from "./pages/AdminUsersPage";
+import AiInsightsPage from "./pages/AiInsightsPage";
 import LoginPage from "./pages/LoginPage";
 import ProfilePage from "./pages/ProfilePage";
 import RegisterPage from "./pages/RegisterPage";
@@ -17,6 +18,7 @@ export default function AppRoutes() {
 
       <Route element={<ProtectedRoute />}>
         <Route path="/" element={<App />} />
+        <Route path="/ai-insights" element={<AiInsightsPage />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/workspace" element={<WorkspacePage />} />
         <Route path="/workspace/:section" element={<WorkspacePage />} />

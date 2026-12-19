@@ -195,7 +195,11 @@ function App() {
       const response = await api.post(
         "/ask",
         {
-          question: userQuestion
+          question: userQuestion,
+          history: chatHistory.slice(-8).flatMap((c) => ([
+            { role: "user", content: c.question },
+            { role: "assistant", content: c.answer }
+          ]))
         }
       );
 
@@ -387,6 +391,11 @@ function App() {
             <Lightbulb size={18} />
             <span>Business Insights</span>
           </button>
+
+          <a className="nav-item nav-link" href="/ai-insights" onClick={() => setSidebarOpen(false)}>
+            <BrainCircuit size={18} />
+            <span>AI Insights</span>
+          </a>
 
           <button
             type="button"

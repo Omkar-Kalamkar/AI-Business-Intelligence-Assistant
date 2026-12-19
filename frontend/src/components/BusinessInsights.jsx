@@ -5,6 +5,7 @@ import AnomalyPanel from "./AnomalyPanel";
 import TrendChart from "./TrendChart";
 import RootCausePanel from "./RootCausePanel";
 import RecommendationsPanel from "./RecommendationsPanel";
+import ForecastPanel from "./ForecastPanel";
 import { formatTimestamp } from "../format";
 
 export default function BusinessInsights({
@@ -53,6 +54,21 @@ export default function BusinessInsights({
         </div>
       </div>
 
+      {(insights.executive_summary_text || (insights.key_findings||[]).length>0) && (
+        <div className="chart-card insight-panel">
+          <h3>Executive Summary</h3>
+          {insights.executive_summary_text && <p className="muted-note">{insights.executive_summary_text}</p>}
+          {(insights.key_findings||[]).length>0 && (
+            <ul className="snapshot-insights">
+              {insights.key_findings.slice(0,6).map((f,i)=>(<li key={i}><strong>{f.title}:</strong> {f.detail}</li>))}
+            </ul>
+          )}
+          {insights.correlations?.available && (insights.correlations.items||[]).length>0 && (
+            <p className="muted-note"><strong>Correlations (not causation):</strong> {(insights.correlations.items||[]).map(c=>`${c.column_a} vs ${c.column_b} (r=${c.coefficient})`).join("; ")}</p>
+          )}
+        </div>
+      )}
+
       <AlertsPanel alerts={insights.kpi_alerts} />
 
       <div className="insights-grid">
@@ -61,6 +77,8 @@ export default function BusinessInsights({
       </div>
 
       <RootCausePanel rootCause={insights.root_cause} />
+
+      <ForecastPanel forecast={insights.forecast} />
 
       <RecommendationsPanel
         recommendations={insights.recommendations}

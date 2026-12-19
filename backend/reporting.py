@@ -151,6 +151,7 @@ def _executive_summary(analysis, insights, filename):
         root_cause.get("summary"),
         alerts.get("message"),
         anomalies.get("message"),
+        insights.get("executive_summary_text"),
     ):
         if narrative:
             paragraphs.append(_text(narrative))
@@ -192,6 +193,17 @@ def _executive_summary(analysis, insights, filename):
             f"({top_mover.get('dimension', 'dimension')}) with a change "
             f"of {change:+,.2f}."
         )
+
+    key_findings = insights.get("key_findings")
+    if isinstance(key_findings, dict):
+        key_findings = key_findings.get("items")
+    for finding in _list(key_findings)[:6]:
+        if not isinstance(finding, dict):
+            continue
+        title = _text(finding.get("title")).strip()
+        detail = _text(finding.get("detail")).strip()
+        if title and detail:
+            highlights.append(f"{title}: {detail}")
 
     if not highlights:
         highlights.append(
@@ -494,21 +506,104 @@ def _tables(report, analysis, insights):
             "No contributor breakdown was available.",
         ))
 
+    forecast = _dict(insights.get("forecast"))
+    forecast_rows = []
+    for item in _list(forecast.get("forecasts")):
+        if not isinstance(item, dict):
+            continue
+        for point in _list(item.get("forecast")):
+            if not isinstance(point, dict):
+                continue
+            forecast_rows.append({
+                "metric": item.get("label") or item.get("metric"),
+                "period": point.get("period"),
+                "predicted": point.get("predicted"),
+                "lower": point.get("lower"),
+                "upper": point.get("upper"),
+                "confidence": item.get("confidence"),
+            })
+    tables.append(_table(
+        "forecast_estimates",
+        "Forecast Estimates",
+        (
+            ("metric", "Metric", "text"),
+            ("period", "Period", "text"),
+            ("predicted", "Predicted", "currency"),
+            ("lower", "Lower estimate", "currency"),
+            ("upper", "Upper estimate", "currency"),
+            ("confidence", "Confidence", "text"),
+        ),
+        forecast_rows,
+        _text(forecast.get("message"), "No forecast was available."),
+    ))
+
+    correlations = _dict(insights.get("correlations"))
+    correlation_rows = []
+    for item in _list(correlations.get("items")):
+        if not isinstance(item, dict):
+            continue
+        correlation_rows.append({
+            "column_a": item.get("column_a"),
+            "column_b": item.get("column_b"),
+            "coefficient": item.get("coefficient"),
+            "strength": item.get("strength"),
+            "direction": item.get("direction"),
+        })
+    tables.append(_table(
+        "correlations",
+        "Notable Correlations (Not Causation)",
+        (
+            ("column_a", "Column A", "text"),
+            ("column_b", "Column B", "text"),
+            ("coefficient", "Correlation", "number"),
+            ("strength", "Strength", "text"),
+            ("direction", "Direction", "text"),
+        ),
+        correlation_rows,
+        _text(correlations.get("message"), "No correlation results were available."),
+    ))
+
+    key_findings = insights.get("key_findings")
+    if isinstance(key_findings, dict):
+        key_findings = key_findings.get("items")
+    finding_rows = []
+    for item in _list(key_findings):
+        if not isinstance(item, dict):
+            continue
+        finding_rows.append({
+            "title": item.get("title"),
+            "detail": item.get("detail"),
+            "type": item.get("type"),
+        })
+    tables.append(_table(
+        "key_findings",
+        "Key Findings",
+        (
+            ("title", "Finding", "text"),
+            ("detail", "Detail", "text"),
+            ("type", "Type", "text"),
+        ),
+        finding_rows,
+        "No key findings were generated.",
+    ))
+
     recommendation_rows = []
     for item in recommendations:
         if isinstance(item, dict):
             recommendation_rows.append({
                 "priority": item.get("priority"),
                 "title": item.get("title"),
-                "recommendation": item.get("recommendation"),
-                "reason": item.get("reason"),
+                "observation": item.get("observation") or item.get("reason"),
+                "suggested_action": item.get("suggested_action") or item.get("recommendation"),
+                "expected_impact": item.get("expected_impact"),
             })
         else:
             recommendation_rows.append({
                 "priority": "",
                 "title": "Recommendation",
-                "recommendation": _text(item),
-                "reason": "",
+                "observation": "",
+                "suggested_action": _text(item),
+                "expected_impact": "",
             })
 
     tables.append(_table(
@@ -517,8 +612,9 @@ def _tables(report, analysis, insights):
         (
             ("priority", "Priority", "text"),
             ("title", "Title", "text"),
-            ("recommendation", "Recommendation", "text"),
-            ("reason", "Why", "text"),
+            ("observation", "Observation", "text"),
+            ("suggested_action", "Suggested action", "text"),
+            ("expected_impact", "Expected impact (estimate)", "text"),
         ),
         recommendation_rows,
         "No recommendations were generated.",
@@ -572,6 +668,12 @@ def build_report_payload(analysis, insights, filename=None, dataset_id=None,
     payload["trends"] = _clean(_dict(insights.get("trends")))
     payload["root_cause"] = _clean(_dict(insights.get("root_cause")))
     payload["recommendations"] = _clean(_list(insights.get("recommendations")))
+    payload["forecast"] = _clean(_dict(insights.get("forecast")))
+    payload["correlations"] = _clean(_dict(insights.get("correlations")))
+    payload["key_findings"] = _clean(insights.get("key_findings"))
+    payload["executive_summary_narrative"] = _text(
+        insights.get("executive_summary_text")
+    )
     payload["tables"] = _tables(payload, analysis, insights)
 
     warnings = []
