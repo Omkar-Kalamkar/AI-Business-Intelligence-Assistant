@@ -382,6 +382,11 @@ function App() {
             <span>Shared With Me</span>
           </a>
 
+          <a className="nav-item nav-link" href="/dashboards" onClick={() => setSidebarOpen(false)}>
+            <LayoutDashboard size={18} />
+            <span>Dashboards</span>
+          </a>
+
           <span className="nav-section-label">Analytics</span>
           <button
             type="button"

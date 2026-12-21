@@ -118,3 +118,22 @@ def clean_dataset(df):
         raise ValueError("The uploaded dataset contains no usable records.")
 
     return df
+
+def dataset_storage_dir():
+    base = Path(os.environ.get('DATASET_STORAGE_DIR', Path(__file__).resolve().parent.parent / 'datasets' / 'uploads'))
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def persist_dataset_dataframe(dataset_id, df):
+    path = dataset_storage_dir() / f"{int(dataset_id)}.csv"
+    df.to_csv(path, index=False)
+    return str(path)
+
+
+def load_persisted_dataset(dataset_id):
+    path = dataset_storage_dir() / f"{int(dataset_id)}.csv"
+    if not path.exists():
+        return None
+    return pd.read_csv(path)
+

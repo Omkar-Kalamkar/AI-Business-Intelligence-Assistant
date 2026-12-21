@@ -22,6 +22,8 @@ from data_processing import (
     UploadTooLarge,
     clean_dataset,
     load_dataset,
+    load_persisted_dataset,
+    persist_dataset_dataframe,
     sanitize_filename,
 )
 from excel_report import build_excel_report
@@ -37,6 +39,9 @@ from reporting import (
 )
 from root_cause import analyze_root_cause
 import insight_history
+import dashboard_store
+from dashboard_builder import CHART_TYPES, AGGREGATIONS, compute_chart_data, infer_columns, suggest_kpis
+from dashboard_filters import apply_dashboard_filters, collect_filter_options
 
 
 logger = logging.getLogger("bi_assistant")
@@ -301,6 +306,16 @@ async def upload_dataset(
             owner_id=current_user["id"],
             workspace_id=ws_id,
         )
+        try:
+            storage_path = persist_dataset_dataframe(saved["id"], df)
+            rec = insight_history.get_insight(saved["id"])
+            if rec and isinstance(rec.get("payload"), dict):
+                payload = rec["payload"]
+                payload["storage_path"] = storage_path
+                payload["columns"] = [str(c) for c in df.columns]
+                insight_history.update_insight_payload(saved["id"], payload)
+        except Exception:
+            logger.exception("Dataset persistence failed (dashboard charts may require re-upload)")
         insight_history.log_activity(
             ws_id, current_user["id"], "dataset.uploaded", "dataset", saved["id"],
             {"filename": filename, "record_count": int(len(df))},
@@ -1269,7 +1284,14 @@ def shared_with_me(
     reports = insight_history.list_shared_reports_for_user(
         current_user["id"], limit=limit, offset=0
     )
-    return {"datasets": datasets["items"], "reports": reports["items"]}
+    dashboards = insight_history.list_shared_dashboards_for_user(
+        current_user["id"], limit=limit, offset=0
+    )
+    return {
+        "datasets": datasets["items"],
+        "reports": reports["items"],
+        "dashboards": dashboards["items"],
+    }
 
 
 @app.get("/activity")
@@ -1300,3 +1322,469 @@ def workspace_activity(
 ):
     _require_workspace_access(workspace_id, current_user, allow_admin=True)
     return insight_history.list_workspace_activity(workspace_id, limit=limit, offset=offset)
+
+
+class DashboardCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    dataset_id: int | None = None
+
+
+class DashboardUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    dataset_id: int | None = None
+    clear_dataset: bool = False
+    layout: dict | None = None
+    filters: dict | None = None
+
+
+class ChartCreateRequest(BaseModel):
+    chart_type: str = Field(min_length=1, max_length=30)
+    title: str = Field(min_length=1, max_length=120)
+    x_key: str | None = Field(default=None, max_length=120)
+    y_key: str | None = Field(default=None, max_length=120)
+    aggregation: str = Field(default="sum", max_length=20)
+    options: dict = Field(default_factory=dict)
+    width: int = Field(default=1, ge=1, le=4)
+    height: int = Field(default=1, ge=1, le=4)
+
+
+class ChartUpdateRequest(BaseModel):
+    chart_type: str | None = Field(default=None, min_length=1, max_length=30)
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    x_key: str | None = Field(default=None, max_length=120)
+    y_key: str | None = Field(default=None, max_length=120)
+    aggregation: str | None = Field(default=None, max_length=20)
+    options: dict | None = None
+    width: int | None = Field(default=None, ge=1, le=4)
+    height: int | None = Field(default=None, ge=1, le=4)
+    position_index: int | None = Field(default=None, ge=0, le=500)
+
+
+class DashboardLayoutRequest(BaseModel):
+    items: list[dict] = Field(default_factory=list)
+    layout: dict | None = None
+
+
+class ChartDataRequest(BaseModel):
+    chart_type: str
+    x_key: str | None = None
+    y_key: str | None = None
+    aggregation: str = "sum"
+    options: dict = Field(default_factory=dict)
+    filters: dict = Field(default_factory=dict)
+    dataset_id: int | None = None
+
+
+def _get_dashboard_or_404(dashboard_id):
+    d = dashboard_store.get_dashboard(dashboard_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    return d
+
+
+def _can_view_dashboard(record, current_user):
+    if current_user["role"] == "admin":
+        return True
+    if record.get("owner_id") == current_user["id"]:
+        return True
+    if insight_history.has_dashboard_share(record["id"], current_user["id"]):
+        return True
+    ws_id = record.get("workspace_id")
+    return ws_id is not None and insight_history.is_workspace_member(ws_id, current_user["id"])
+
+
+def _can_edit_dashboard(record, current_user):
+    if current_user["role"] == "admin":
+        return True
+    if record.get("owner_id") == current_user["id"]:
+        return True
+    share = insight_history.get_dashboard_share(record["id"], current_user["id"])
+    return bool(share and share.get("permission") == "edit")
+
+
+def _require_dashboard_owner(dashboard_id, current_user):
+    record = _get_dashboard_or_404(dashboard_id)
+    if current_user["role"] != "admin" and record.get("owner_id") != current_user["id"]:
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    return record
+
+
+def _require_dashboard_view(dashboard_id, current_user):
+    record = _get_dashboard_or_404(dashboard_id)
+    if not _can_view_dashboard(record, current_user):
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    return record
+
+
+def _require_dashboard_edit(dashboard_id, current_user):
+    record = _get_dashboard_or_404(dashboard_id)
+    if not _can_view_dashboard(record, current_user):
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    if not _can_edit_dashboard(record, current_user):
+        raise HTTPException(status_code=403, detail="You do not have permission to modify this dashboard.")
+    return record
+
+
+def _resolve_dataset_df(dataset_id, current_user, workspace_id):
+    record = _get_stored_dataset(dataset_id, current_user)
+    df = load_persisted_dataset(dataset_id)
+    if df is None:
+        raise HTTPException(status_code=400, detail="Dataset file is not available for dashboard charts. Please re-upload the dataset.")
+    return record, df
+
+
+def _load_dataset_for_dashboard(record, current_user):
+    dataset_id = record.get("dataset_id")
+    if dataset_id is None:
+        raise HTTPException(status_code=400, detail="Select a dataset for this dashboard first.")
+    ws_id = record.get("workspace_id")
+    return _resolve_dataset_df(dataset_id, current_user, ws_id)
+
+
+@app.post("/dashboards", status_code=201)
+def create_dashboard(
+    request: DashboardCreateRequest,
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(current_writer),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    dataset_id = request.dataset_id
+    if dataset_id is not None:
+        _get_stored_dataset(dataset_id, current_user)
+    dashboard = dashboard_store.create_dashboard(
+        workspace_id=ws_id,
+        owner_id=current_user["id"],
+        name=request.name,
+        description=request.description or "",
+        dataset_id=dataset_id,
+    )
+    insight_history.log_activity(ws_id, current_user["id"], "dashboard.created", "dashboard", dashboard["id"], {"name": dashboard["name"]})
+    return dashboard
+
+
+@app.get("/dashboards")
+def list_dashboards(
+    workspace_id: int | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    return dashboard_store.list_dashboards(ws_id, limit=limit, offset=offset)
+
+
+@app.get("/dashboards/{dashboard_id}")
+def get_dashboard(dashboard_id: int, current_user=Depends(get_current_user)):
+    return _require_dashboard_view(dashboard_id, current_user)
+
+
+@app.patch("/dashboards/{dashboard_id}")
+def update_dashboard(
+    dashboard_id: int,
+    request: DashboardUpdateRequest,
+    current_user=Depends(current_writer),
+):
+    record = _require_dashboard_edit(dashboard_id, current_user)
+    updates = {}
+    if request.name is not None:
+        updates["name"] = request.name
+    if request.description is not None:
+        updates["description"] = request.description
+    if request.clear_dataset:
+        updates["dataset_id"] = None
+    elif request.dataset_id is not None:
+        _get_stored_dataset(request.dataset_id, current_user)
+        updates["dataset_id"] = request.dataset_id
+    if request.layout is not None:
+        updates["layout"] = request.layout
+    if request.filters is not None:
+        updates["filters"] = request.filters
+    updated = dashboard_store.update_dashboard(dashboard_id, **updates)
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.updated", "dashboard", dashboard_id, {"name": updated.get("name") if updated else None})
+    return updated
+
+
+@app.delete("/dashboards/{dashboard_id}")
+def delete_dashboard(dashboard_id: int, current_user=Depends(current_writer)):
+    record = _require_dashboard_owner(dashboard_id, current_user)
+    ok = dashboard_store.delete_dashboard(dashboard_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Dashboard not found.")
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.deleted", "dashboard", dashboard_id, {"name": record.get("name")})
+    return {"deleted": True, "id": dashboard_id}
+
+
+@app.post("/dashboards/{dashboard_id}/share")
+def share_dashboard(
+    dashboard_id: int,
+    request: ShareReportRequest,
+    current_user=Depends(current_writer),
+):
+    record = _require_dashboard_owner(dashboard_id, current_user)
+    target = auth_db.get_user_by_email(request.email.strip().lower())
+    if target is None:
+        raise HTTPException(status_code=404, detail="Target user not found.")
+    if target["id"] == record.get("owner_id"):
+        raise HTTPException(status_code=400, detail="Cannot share dashboard with owner.")
+    if request.permission not in ("view", "edit"):
+        raise HTTPException(status_code=400, detail="Unsupported permission.")
+
+    share = insight_history.create_dashboard_share(
+        dashboard_id=dashboard_id,
+        workspace_id=record.get("workspace_id"),
+        shared_by=current_user["id"],
+        shared_with_user_id=target["id"],
+        permission=request.permission,
+    )
+    insight_history.log_activity(
+        record.get("workspace_id"), current_user["id"], "dashboard.shared", "dashboard", dashboard_id,
+        {"shared_with_user_id": target["id"], "shared_with_email": target["email"]},
+    )
+    return {"message": "Dashboard shared.", "share": share}
+
+
+@app.get("/dashboards/{dashboard_id}/shares")
+def list_dashboard_shares(dashboard_id: int, current_user=Depends(get_current_user)):
+    _require_dashboard_owner(dashboard_id, current_user)
+    return {"items": insight_history.list_dashboard_shares(dashboard_id)}
+
+
+@app.delete("/dashboards/{dashboard_id}/shares/{user_id}")
+def revoke_dashboard_share(
+    dashboard_id: int,
+    user_id: int,
+    current_user=Depends(current_writer),
+):
+    record = _require_dashboard_owner(dashboard_id, current_user)
+    removed = insight_history.delete_dashboard_share(dashboard_id, user_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Share not found.")
+    insight_history.log_activity(
+        record.get("workspace_id"), current_user["id"], "dashboard.share_revoked", "dashboard", dashboard_id,
+        {"shared_with_user_id": user_id},
+    )
+    return {"deleted": True}
+
+
+@app.post("/dashboards/{dashboard_id}/charts", status_code=201)
+def add_dashboard_chart(
+    dashboard_id: int,
+    request: ChartCreateRequest,
+    current_user=Depends(current_writer),
+):
+    record = _require_dashboard_edit(dashboard_id, current_user)
+    chart_type = request.chart_type.lower().strip()
+    agg = request.aggregation.lower().strip()
+    if chart_type not in CHART_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported chart type.")
+    if agg not in AGGREGATIONS:
+        raise HTTPException(status_code=400, detail="Unsupported aggregation.")
+    chart = dashboard_store.add_chart(
+        dashboard_id=dashboard_id,
+        chart_type=chart_type,
+        title=request.title,
+        x_key=request.x_key,
+        y_key=request.y_key,
+        aggregation=agg,
+        options=request.options or {},
+        width=request.width,
+        height=request.height,
+    )
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.chart_added", "dashboard_chart", chart["id"], {"dashboard_id": dashboard_id})
+    return chart
+
+
+@app.patch("/dashboards/{dashboard_id}/charts/{chart_id}")
+def update_dashboard_chart(
+    dashboard_id: int,
+    chart_id: int,
+    request: ChartUpdateRequest,
+    current_user=Depends(current_writer),
+):
+    record = _require_dashboard_edit(dashboard_id, current_user)
+    existing = dashboard_store.get_chart(chart_id)
+    if existing is None or existing.get("dashboard_id") != dashboard_id:
+        raise HTTPException(status_code=404, detail="Chart not found.")
+    updates = {}
+    if request.chart_type is not None:
+        ct = request.chart_type.lower().strip()
+        if ct not in CHART_TYPES:
+            raise HTTPException(status_code=400, detail="Unsupported chart type.")
+        updates["chart_type"] = ct
+    if request.title is not None:
+        updates["title"] = request.title
+    if request.x_key is not None:
+        updates["x_key"] = request.x_key
+    if request.y_key is not None:
+        updates["y_key"] = request.y_key
+    if request.aggregation is not None:
+        agg = request.aggregation.lower().strip()
+        if agg not in AGGREGATIONS:
+            raise HTTPException(status_code=400, detail="Unsupported aggregation.")
+        updates["aggregation"] = agg
+    if request.options is not None:
+        updates["options"] = request.options
+    if request.width is not None:
+        updates["width"] = request.width
+    if request.height is not None:
+        updates["height"] = request.height
+    if request.position_index is not None:
+        updates["position_index"] = request.position_index
+    chart = dashboard_store.update_chart(chart_id, **updates)
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.chart_updated", "dashboard_chart", chart_id, {"dashboard_id": dashboard_id})
+    return chart
+
+
+@app.delete("/dashboards/{dashboard_id}/charts/{chart_id}")
+def delete_dashboard_chart(dashboard_id: int, chart_id: int, current_user=Depends(current_writer)):
+    record = _require_dashboard_edit(dashboard_id, current_user)
+    existing = dashboard_store.get_chart(chart_id)
+    if existing is None or existing.get("dashboard_id") != dashboard_id:
+        raise HTTPException(status_code=404, detail="Chart not found.")
+    dashboard_store.delete_chart(chart_id)
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.chart_deleted", "dashboard_chart", chart_id, {"dashboard_id": dashboard_id})
+    return {"deleted": True, "id": chart_id}
+
+
+@app.put("/dashboards/{dashboard_id}/layout")
+def save_dashboard_layout(dashboard_id: int, request: DashboardLayoutRequest, current_user=Depends(current_writer)):
+    record = _require_dashboard_edit(dashboard_id, current_user)
+    if request.layout is not None:
+        dashboard_store.update_dashboard(dashboard_id, layout=request.layout)
+    dashboard = dashboard_store.replace_charts_layout(dashboard_id, request.items or [])
+    insight_history.log_activity(record.get("workspace_id"), current_user["id"], "dashboard.layout_saved", "dashboard", dashboard_id, {})
+    return dashboard
+
+
+@app.get("/dashboards/{dashboard_id}/data")
+def get_dashboard_data(dashboard_id: int, current_user=Depends(get_current_user)):
+    record = _require_dashboard_view(dashboard_id, current_user)
+    try:
+        _, df = _load_dataset_for_dashboard(record, current_user)
+    except HTTPException:
+        charts = []
+        for chart in record.get("charts", []):
+            charts.append({**chart, "data": None, "error": "Dataset file is unavailable. Re-upload the dataset to compute charts."})
+        return {"dashboard": record, "charts": charts, "filters_applied": record.get("filters") or {}, "columns": []}
+
+    filters = record.get("filters") or {}
+    try:
+        filtered = apply_dashboard_filters(df, filters, allowed_columns=df.columns)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    charts = []
+    for chart in record.get("charts", []):
+        try:
+            result = compute_chart_data(filtered, chart["chart_type"], chart.get("x_key"), chart.get("y_key"), chart.get("aggregation") or "sum", chart.get("options") or {})
+            charts.append({**chart, **result, "error": None})
+        except Exception as e:
+            charts.append({**chart, "data": [] if chart.get("chart_type") != "kpi" else {"value": 0}, "error": str(e)})
+
+    return {
+        "dashboard": record,
+        "charts": charts,
+        "filters_applied": filters,
+        "columns": infer_columns(df),
+        "filter_options": collect_filter_options(df),
+        "row_count": int(len(filtered)),
+        "total_rows": int(len(df)),
+    }
+
+
+@app.post("/dashboards/chart-preview")
+def preview_chart(
+    request: ChartDataRequest,
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    if request.dataset_id is None:
+        raise HTTPException(status_code=400, detail="dataset_id is required.")
+    _, df = _resolve_dataset_df(request.dataset_id, current_user, ws_id)
+    try:
+        filtered = apply_dashboard_filters(df, request.filters or {}, allowed_columns=df.columns)
+        result = compute_chart_data(filtered, request.chart_type, request.x_key, request.y_key, request.aggregation, request.options or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"result": result, "row_count": int(len(filtered)), "total_rows": int(len(df))}
+
+
+@app.get("/datasets/{dataset_id}/columns")
+def get_dataset_columns(dataset_id: int, workspace_id: int | None = Query(default=None), current_user=Depends(get_current_user)):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    record, df = _resolve_dataset_df(dataset_id, current_user, ws_id)
+    return {
+        "dataset_id": dataset_id,
+        "filename": record.get("filename"),
+        "columns": infer_columns(df),
+        "filter_options": collect_filter_options(df),
+        "suggested_kpis": suggest_kpis(df),
+        "row_count": int(len(df)),
+    }
+
+
+@app.get("/dashboards/{dashboard_id}/export")
+def export_dashboard(
+    dashboard_id: int,
+    format: str = Query(default="pdf"),
+    current_user=Depends(get_current_user),
+):
+    record = _require_dashboard_view(dashboard_id, current_user)
+    data = get_dashboard_data(dashboard_id, current_user)
+    fmt = (format or "pdf").lower()
+    if fmt == "csv":
+        rows = []
+        for chart in data.get("charts", []):
+            cdata = chart.get("data")
+            if isinstance(cdata, list):
+                for item in cdata:
+                    rows.append({"chart": chart.get("title"), "chart_type": chart.get("chart_type"), "name": item.get("name") or item.get("x"), "value": item.get("value") if "value" in item else item.get("y")})
+            elif isinstance(cdata, dict):
+                rows.append({"chart": chart.get("title"), "chart_type": chart.get("chart_type"), "name": chart.get("y_key"), "value": cdata.get("value")})
+        out = pd.DataFrame(rows)
+        return Response(content=out.to_csv(index=False), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="dashboard_{dashboard_id}.csv"'})
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from io import BytesIO
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+    y = height - 40
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(40, y, f"Dashboard: {record.get('name','Dashboard')}"[:100])
+    y -= 18
+    c.setFont("Helvetica", 9)
+    c.drawString(40, y, f"Generated: {datetime.now(timezone.utc).isoformat()}")
+    y -= 14
+    filters = (data.get("filters_applied") or {})
+    c.drawString(40, y, f"Filters: {json.dumps(filters)[:140]}")
+    y -= 20
+    for chart in data.get("charts", []):
+        if y < 100:
+            c.showPage(); y = height - 40
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(40, y, f"{chart.get('title','Chart')} ({chart.get('chart_type')})"[:120])
+        y -= 14
+        c.setFont("Helvetica", 9)
+        cdata = chart.get("data")
+        if chart.get("error"):
+            c.drawString(50, y, f"Error: {str(chart.get('error'))[:120]}"); y -= 14; continue
+        if isinstance(cdata, dict):
+            c.drawString(50, y, f"Value: {cdata.get('value')}"); y -= 14
+        elif isinstance(cdata, list):
+            for item in cdata[:15]:
+                if y < 60:
+                    c.showPage(); y = height - 40; c.setFont("Helvetica", 9)
+                label = item.get('name', item.get('x', ''))
+                val = item.get('value', item.get('y', ''))
+                c.drawString(50, y, f"- {str(label)[:50]}: {val}"[:120])
+                y -= 12
+        else:
+            c.drawString(50, y, "No data"); y -= 12
+        y -= 6
+    c.save()
+    return Response(content=buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="dashboard_{dashboard_id}.pdf"'})

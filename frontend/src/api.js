@@ -180,6 +180,39 @@ export const downloadReportFile = (reportId, format) =>
     format
   );
 
+export const listDashboards = (params) => api.get('/dashboards', { params });
+export const createDashboard = (payload, params) => api.post('/dashboards', payload, { params });
+export const getDashboard = (id) => api.get(`/dashboards/${id}`);
+export const updateDashboard = (id, payload) => api.patch(`/dashboards/${id}`, payload);
+export const deleteDashboardApi = (id) => api.delete(`/dashboards/${id}`);
+export const addDashboardChart = (dashboardId, payload) => api.post(`/dashboards/${dashboardId}/charts`, payload);
+export const updateDashboardChart = (dashboardId, chartId, payload) => api.patch(`/dashboards/${dashboardId}/charts/${chartId}`, payload);
+export const deleteDashboardChart = (dashboardId, chartId) => api.delete(`/dashboards/${dashboardId}/charts/${chartId}`);
+export const getDashboardData = (dashboardId) => api.get(`/dashboards/${dashboardId}/data`);
+export const saveDashboardLayout = (dashboardId, payload) => api.put(`/dashboards/${dashboardId}/layout`, payload);
+export const previewDashboardChart = (payload, params) => api.post('/dashboards/chart-preview', payload, { params });
+export const getDatasetColumns = (datasetId, params) => api.get(`/datasets/${datasetId}/columns`, { params });
+export const shareDashboard = (dashboardId, payload) => api.post(`/dashboards/${dashboardId}/share`, payload);
+export const listDashboardShares = (dashboardId) => api.get(`/dashboards/${dashboardId}/shares`);
+export const revokeDashboardShare = (dashboardId, userId) => api.delete(`/dashboards/${dashboardId}/shares/${userId}`);
+export const exportDashboard = async (dashboardId, format = 'pdf') => {
+  const response = await api.get(`/dashboards/${dashboardId}/export`, { params: { format }, responseType: 'blob' });
+  const disposition = response.headers?.['content-disposition'] || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const fallback = `dashboard-${dashboardId}.${format === 'csv' ? 'csv' : 'pdf'}`;
+  const filename = match ? match[1] : fallback;
+  const mime = format === 'csv' ? 'text/csv' : 'application/pdf';
+  const objectUrl = URL.createObjectURL(new Blob([response.data], { type: mime }));
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+  return filename;
+};
+
 export const login = (email, password) =>
   api.post("/auth/login", { email, password });
 

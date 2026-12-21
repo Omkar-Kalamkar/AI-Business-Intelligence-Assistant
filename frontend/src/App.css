@@ -2512,3 +2512,11 @@ select:focus-visible {
   .chart-card, .stat-card { padding: 18px; }
   .navbar h1 { font-size: 24px; }
 }
+
+
+.kpi-card-value {
+  font-size: 2rem;
+  font-weight: 700;
+  color: #111827;
+  padding: 18px 8px;
+}

@@ -9,7 +9,7 @@ import config
 
 config.load_env_file()
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 DEFAULT_DB_PATH = Path(__file__).with_name("insights.db")
 
 
@@ -195,6 +195,78 @@ def _migrate(connection):
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_workspace_activity_workspace ON workspace_activity (workspace_id, id DESC)"
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dashboards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            dataset_id INTEGER,
+            layout_json TEXT,
+            filters_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(owner_id) REFERENCES users(id)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dashboard_charts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dashboard_id INTEGER NOT NULL,
+            chart_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            x_key TEXT,
+            y_key TEXT,
+            aggregation TEXT DEFAULT 'sum',
+            options_json TEXT,
+            position_index INTEGER DEFAULT 0,
+            width INTEGER DEFAULT 1,
+            height INTEGER DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(dashboard_id) REFERENCES dashboards(id) ON DELETE CASCADE
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dashboards_workspace ON dashboards (workspace_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dashboards_owner ON dashboards (owner_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dashboard_charts_dashboard ON dashboard_charts (dashboard_id, position_index, id)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS dashboard_shares (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dashboard_id INTEGER NOT NULL,
+            workspace_id INTEGER NOT NULL,
+            shared_by INTEGER NOT NULL,
+            shared_with_user_id INTEGER NOT NULL,
+            permission TEXT NOT NULL DEFAULT 'view',
+            created_at TEXT NOT NULL,
+            UNIQUE(dashboard_id, shared_with_user_id),
+            FOREIGN KEY(dashboard_id) REFERENCES dashboards(id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(shared_by) REFERENCES users(id),
+            FOREIGN KEY(shared_with_user_id) REFERENCES users(id)
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dashboard_shares_shared_with ON dashboard_shares (shared_with_user_id, dashboard_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dashboard_shares_dashboard ON dashboard_shares (dashboard_id)"
     )
 
     _backfill_personal_workspaces(connection)
@@ -473,6 +545,16 @@ def delete_insight(insight_id, owner_id=None, workspace_id=None):
                 parameters,
             )
     return cursor.rowcount > 0
+
+def update_insight_payload(insight_id, payload):
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                "UPDATE insight_history SET payload = ? WHERE id = ?",
+                (json.dumps(payload, default=str), insight_id),
+            )
+    return get_insight(insight_id)
+
 
 
 def claim_orphan_insights(owner_id):
@@ -774,3 +856,104 @@ def list_workspace_activity(workspace_id, limit=50, offset=0):
                 pass
         items.append(item)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def create_dashboard_share(dashboard_id, workspace_id, shared_by, shared_with_user_id, permission="view"):
+    created_at = _now()
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO dashboard_shares
+                    (dashboard_id, workspace_id, shared_by, shared_with_user_id, permission, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(dashboard_id, shared_with_user_id)
+                DO UPDATE SET permission=excluded.permission, shared_by=excluded.shared_by, created_at=excluded.created_at
+                """,
+                (dashboard_id, workspace_id, shared_by, shared_with_user_id, permission, created_at),
+            )
+            row = connection.execute(
+                """
+                SELECT ds.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+                FROM dashboard_shares ds
+                JOIN users u ON u.id = ds.shared_with_user_id
+                WHERE ds.dashboard_id = ? AND ds.shared_with_user_id = ?
+                """,
+                (dashboard_id, shared_with_user_id),
+            ).fetchone()
+    return dict(row) if row else None
+
+
+def list_dashboard_shares(dashboard_id):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT ds.*, u.email AS shared_with_email, u.full_name AS shared_with_name
+            FROM dashboard_shares ds
+            JOIN users u ON u.id = ds.shared_with_user_id
+            WHERE ds.dashboard_id = ?
+            ORDER BY ds.id DESC
+            """,
+            (dashboard_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_dashboard_share(dashboard_id, user_id):
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT * FROM dashboard_shares WHERE dashboard_id = ? AND shared_with_user_id = ?",
+            (dashboard_id, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_dashboard_share(dashboard_id, shared_with_user_id):
+    with closing(_connect()) as connection:
+        with connection:
+            cursor = connection.execute(
+                "DELETE FROM dashboard_shares WHERE dashboard_id = ? AND shared_with_user_id = ?",
+                (dashboard_id, shared_with_user_id),
+            )
+    return cursor.rowcount > 0
+
+
+def delete_dashboard_shares(dashboard_id):
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute(
+                "DELETE FROM dashboard_shares WHERE dashboard_id = ?", (dashboard_id,)
+            )
+
+
+def has_dashboard_share(dashboard_id, user_id):
+    return get_dashboard_share(dashboard_id, user_id) is not None
+
+
+def list_shared_dashboards_for_user(user_id, limit=50, offset=0):
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            """
+            SELECT d.id, d.workspace_id, d.owner_id, d.name, d.description,
+                   d.dataset_id, d.created_at, d.updated_at,
+                   u.email AS owner_email, u.full_name AS owner_name,
+                   ds.permission, ds.created_at AS shared_at
+            FROM dashboard_shares ds
+            JOIN dashboards d ON d.id = ds.dashboard_id
+            LEFT JOIN users u ON u.id = d.owner_id
+            WHERE ds.shared_with_user_id = ?
+            ORDER BY d.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (user_id, limit, offset),
+        ).fetchall()
+        total = connection.execute(
+            "SELECT COUNT(*) AS total FROM dashboard_shares WHERE shared_with_user_id = ?",
+            (user_id,),
+        ).fetchone()["total"]
+    return {
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
