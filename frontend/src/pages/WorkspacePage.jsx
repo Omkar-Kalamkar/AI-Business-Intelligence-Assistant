@@ -28,7 +28,8 @@ import {
   shareDataset,
   shareReport
 } from "../api";
-import { formatTimestamp, money, number } from "../format";
+import { formatTimestamp, number } from "../format";
+import DatasetTable from "../components/DatasetTable";
 
 const TABS = [
   { id: "overview", label: "My Workspace" },
@@ -428,13 +429,14 @@ export default function WorkspacePage() {
                     {datasetDetail?.id === dataset.id && (
                       <div className="workspace-dataset-detail">
                         <p className="muted-note">
-                          Total sales:{" "}
-                          {money(
-                            datasetDetail.payload?.analysis?.summary?.total_sales
-                          )}{" "}
-                          · Records:{" "}
+                          Records:{" "}
                           {number(
-                            datasetDetail.payload?.analysis?.summary?.total_records
+                            datasetDetail.payload?.analysis?.summary?.total_records ??
+                              dataset.record_count
+                          )}{" "}
+                          · Columns:{" "}
+                          {number(
+                            datasetDetail.payload?.analysis?.summary?.total_columns
                           )}
                         </p>
                         {datasetDetail.shares?.length > 0 && (
@@ -494,6 +496,13 @@ export default function WorkspacePage() {
             </tbody>
           </table>
         </div>
+      )}
+      {datasetDetail?.id && (
+        <DatasetTable
+          key={datasetDetail.id}
+          datasetId={datasetDetail.id}
+          title={`Dataset Table: ${datasetDetail.filename || ""}`}
+        />
       )}
     </section>
   );

@@ -192,6 +192,7 @@ export const getDashboardData = (dashboardId) => api.get(`/dashboards/${dashboar
 export const saveDashboardLayout = (dashboardId, payload) => api.put(`/dashboards/${dashboardId}/layout`, payload);
 export const previewDashboardChart = (payload, params) => api.post('/dashboards/chart-preview', payload, { params });
 export const getDatasetColumns = (datasetId, params) => api.get(`/datasets/${datasetId}/columns`, { params });
+export const getDatasetTable = (datasetId, payload = {}) => api.post(`/datasets/${datasetId}/table`, payload);
 export const shareDashboard = (dashboardId, payload) => api.post(`/dashboards/${dashboardId}/share`, payload);
 export const listDashboardShares = (dashboardId) => api.get(`/dashboards/${dashboardId}/shares`);
 export const revokeDashboardShare = (dashboardId, userId) => api.delete(`/dashboards/${dashboardId}/shares/${userId}`);

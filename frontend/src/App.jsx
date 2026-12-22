@@ -769,6 +769,7 @@ function App() {
   <h2>Dataset Preview</h2>
   <p>
     Showing the first {previewData.length} records from {data.filename}.
+    {data.row_count != null ? ` ${data.row_count} rows · ${data.column_count} columns.` : ""}
   </p>
 
   {previewData.length > 0 ? (

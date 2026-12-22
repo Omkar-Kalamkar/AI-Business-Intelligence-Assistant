@@ -1,13 +1,12 @@
-﻿"""Chart data computation for custom dashboards."""
+﻿"""Chart data computation and column detection for custom dashboards."""
 import math
 import pandas as pd
-
-from insight_utils import find_business_columns
 
 
 CHART_TYPES = {"bar", "line", "pie", "donut", "area", "scatter", "histogram", "kpi"}
 AGGREGATIONS = {"sum", "average", "count", "min", "max"}
 NUMERIC_AGGS = {"sum", "average", "min", "max"}
+MAX_CATEGORIES = 50
 
 
 def _clean_number(v):
@@ -22,29 +21,55 @@ def _clean_number(v):
     return n
 
 
-def infer_columns(df):
+def infer_columns(df, max_categories=MAX_CATEGORIES):
     cols = []
+    total = len(df)
     for c in df.columns:
         s = df[c]
-        is_num = pd.api.types.is_numeric_dtype(s)
+        non_null_count = int(s.notna().sum())
+        unique_count = int(s.nunique(dropna=True))
+        missing_count = total - non_null_count
 
-        if not is_num and s.dtype == object:
-            coerced = pd.to_numeric(s, errors="coerce")
-            non_null = s.notna().sum()
-            if non_null > 0 and coerced.notna().sum() / max(non_null, 1) > 0.8:
+        is_date = pd.api.types.is_datetime64_any_dtype(s)
+        is_num = (
+            pd.api.types.is_numeric_dtype(s)
+            and not pd.api.types.is_bool_dtype(s)
+        )
+
+        if not is_num and not is_date and non_null_count > 0:
+            sample = s.dropna().astype(str).head(100)
+            coerced = pd.to_numeric(sample, errors="coerce")
+            if coerced.notna().sum() / len(sample) >= 0.6:
                 is_num = True
-        is_date = False
-        if not is_num:
-            if pd.api.types.is_datetime64_any_dtype(s):
-                is_date = True
-            elif s.dtype == object:
-                sample = s.dropna().astype(str).head(20)
-                if len(sample) > 0:
-                    parsed = pd.to_datetime(sample, errors="coerce")
-                    if parsed.notna().sum() / len(sample) > 0.8:
-                        is_date = True
-        kind = "number" if is_num else ("date" if is_date else "category")
-        cols.append({"name": str(c), "type": kind})
+
+        if not is_num and not is_date and non_null_count > 0:
+            sample = s.dropna().astype(str).head(100)
+            try:
+                parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
+                if parsed.notna().sum() / len(sample) > 0.8:
+                    is_date = True
+            except (TypeError, ValueError):
+                pass
+
+        if is_num:
+            kind = "number"
+        elif is_date:
+            kind = "date"
+        elif unique_count <= max_categories and (
+            unique_count <= 20
+            or total == 0
+            or unique_count / max(total, 1) <= 0.25
+        ):
+            kind = "category"
+        else:
+            kind = "text"
+
+        cols.append({
+            "name": str(c),
+            "type": kind,
+            "unique_count": unique_count,
+            "missing_count": missing_count,
+        })
     return cols
 
 
@@ -88,7 +113,7 @@ def _group_agg(df, x_key, y_key, aggregation):
         if s.notna().sum() == 0:
             raise ValueError(f"Column '{y_key}' has no numeric values for {aggregation}.")
 
-    grouped = df.groupby(x_key, dropna=False)
+    grouped = df.groupby(x_key, dropna=False, sort=False)
     rows = []
     for name, g in grouped:
         label = "(blank)" if pd.isna(name) else str(name)
@@ -180,26 +205,25 @@ def compute_chart_data(df, chart_type, x_key=None, y_key=None, aggregation="sum"
 
 
 def suggest_kpis(df):
-    cols = find_business_columns(df)
-    out = []
-    def add(label, col, agg, fmt="number"):
-        if col and col in df.columns:
-            out.append({"key": label.lower().replace(" ", "_"), "label": label, "column": col, "aggregation": agg, "format": fmt})
-    add("Total Sales", cols.get("sales"), "sum", "currency")
-    add("Total Profit", cols.get("profit"), "sum", "currency")
-    add("Total Quantity", cols.get("quantity"), "sum", "number")
-
-    out.append({"key": "total_records", "label": "Total Records", "column": None, "aggregation": "count", "format": "number"})
-
-    sales = cols.get("sales")
-    if sales:
-        out.append({"key": "average_sales", "label": "Average Sales", "column": sales, "aggregation": "average", "format": "currency"})
-
-    if len(out) <= 2:
-        for c in df.columns:
-            s = pd.to_numeric(df[c], errors="coerce")
-            if s.notna().sum() > 0 and c not in [o.get("column") for o in out]:
-                out.append({"key": f"sum_{c}", "label": f"Sum of {c}", "column": c, "aggregation": "sum", "format": "number"})
-                if len(out) >= 5:
-                    break
+    out = [{
+        "key": "total_records",
+        "label": "Total Records",
+        "column": None,
+        "aggregation": "count",
+        "format": "number",
+    }]
+    for col in infer_columns(df):
+        if col["type"] != "number":
+            continue
+        name = col["name"]
+        key = f"sum_{str(name).lower().replace(' ', '_')}"
+        out.append({
+            "key": key,
+            "label": f"Sum of {name}",
+            "column": name,
+            "aggregation": "sum",
+            "format": "number",
+        })
+        if len(out) >= 6:
+            break
     return out[:6]

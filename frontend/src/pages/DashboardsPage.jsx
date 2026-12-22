@@ -14,6 +14,7 @@ import {
   shareDashboard, listDashboardShares, revokeDashboardShare
 } from "../api";
 import { formatTimestamp, number } from "../format";
+import DatasetTable from "../components/DatasetTable";
 
 const COLORS = ["#6366f1","#06b6d4","#f59e0b","#10b981","#ec4899","#8b5cf6","#14b8a6","#f97316"];
 const CHART_TYPES = [
@@ -211,8 +212,7 @@ export default function DashboardsPage() {
     })();
   }, [dashboard?.dataset_id]);
 
-  const columns = columnsMeta?.columns || [];
-  const allCols = columns.map((c) => c.name);
+  const columns = columnsMeta?.columns || dashboardData?.columns || [];
   const filterOptions = columnsMeta?.filter_options || dashboardData?.filter_options || [];
 
   const onCreate = async (e) => {
@@ -542,24 +542,30 @@ export default function DashboardsPage() {
                 <div className="chart-card">
                   <h3>{editingChartId ? 'Edit chart' : 'Add chart'}</h3>
                   <form onSubmit={onSubmitChart} style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap: 10 }}>
+                    <label className="field-group"><span className="field-label">Dataset</span>
+                      <select className="field-input" value={dashboard.dataset_id || ''} onChange={(e)=>onDatasetChange(e.target.value)} disabled={!canWrite || busy}>
+                        <option value="">Select dataset</option>
+                        {datasets.map((ds) => <option key={ds.id} value={ds.id}>{ds.filename} (#{ds.id})</option>)}
+                      </select>
+                    </label>
                     <label className="field-group"><span className="field-label">Chart type</span>
                       <select className="field-input" value={chartForm.chart_type} onChange={(e)=>setChartForm({...chartForm,chart_type:e.target.value})}>
                         {CHART_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </select>
                     </label>
                     <label className="field-group"><span className="field-label">Title</span>
-                      <input className="field-input" value={chartForm.title} onChange={(e)=>setChartForm({...chartForm,title:e.target.value})} placeholder="e.g. Sales by Region" required />
+                      <input className="field-input" value={chartForm.title} onChange={(e)=>setChartForm({...chartForm,title:e.target.value})} placeholder="Chart title" required />
                     </label>
                     <label className="field-group"><span className="field-label">X-axis / Category</span>
                       <select className="field-input" value={chartForm.x_key} onChange={(e)=>setChartForm({...chartForm,x_key:e.target.value})}>
                         <option value="">(none)</option>
-                        {allCols.map(c => <option key={c} value={c}>{c}</option>)}
+                        {columns.map(c => <option key={c.name} value={c.name}>{c.name} ({c.type})</option>)}
                       </select>
                     </label>
                     <label className="field-group"><span className="field-label">Y-axis / Value</span>
                       <select className="field-input" value={chartForm.y_key} onChange={(e)=>setChartForm({...chartForm,y_key:e.target.value})}>
                         <option value="">(none / count)</option>
-                        {allCols.map(c => <option key={c} value={c}>{c}</option>)}
+                        {columns.map(c => <option key={c.name} value={c.name}>{c.name} ({c.type})</option>)}
                       </select>
                     </label>
                     <label className="field-group"><span className="field-label">Aggregation</span>
@@ -624,6 +630,14 @@ export default function DashboardsPage() {
                   </div>
                 )}
               </div>
+
+              {dashboard.dataset_id && (
+                <DatasetTable
+                  key={dashboard.dataset_id}
+                  datasetId={dashboard.dataset_id}
+                  filters={dashboard.filters}
+                />
+              )}
             </>
           )}
         </div>

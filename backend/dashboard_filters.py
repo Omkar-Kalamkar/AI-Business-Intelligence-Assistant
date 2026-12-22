@@ -1,6 +1,8 @@
 ﻿"""Read-only pandas filtering for dashboard chart computation."""
 import pandas as pd
 
+from dashboard_builder import infer_columns
+
 
 MAX_FILTERS = 10
 MAX_CATEGORIES = 50
@@ -33,7 +35,7 @@ def apply_dashboard_filters(df, filters, allowed_columns=None):
     if date_col and (date_from or date_to):
         if date_col not in allowed or date_col not in out.columns:
             raise ValueError("Invalid date filter column.")
-        series = pd.to_datetime(out[date_col], errors="coerce")
+        series = pd.to_datetime(out[date_col], errors="coerce", format="mixed")
         mask = pd.Series([True] * len(out), index=out.index)
         if date_from:
             start = pd.to_datetime(date_from, errors="coerce")
@@ -90,33 +92,28 @@ def collect_filter_options(df, max_columns=8, max_values=30):
     options = []
     if df is None:
         return options
+    types = {col["name"]: col["type"] for col in infer_columns(df, max_categories=max_values)}
     for col in df.columns:
+        name = str(col)
+        kind = types.get(name)
         s = df[col]
-
-        nunique = s.nunique(dropna=True)
-        is_date = False
-        if pd.api.types.is_datetime64_any_dtype(s):
-            is_date = True
-        elif s.dtype == object:
-            sample = s.dropna().astype(str).head(15)
-            if len(sample) > 0:
-                parsed = pd.to_datetime(sample, errors="coerce")
-                if parsed.notna().sum() / len(sample) > 0.8:
-                    is_date = True
-        if is_date:
-            parsed = pd.to_datetime(s, errors="coerce")
+        if kind == "date":
+            parsed = pd.to_datetime(s, errors="coerce", format="mixed")
             if parsed.notna().any():
                 options.append({
-                    "column": str(col),
+                    "column": name,
                     "type": "date",
                     "min": parsed.min().date().isoformat(),
                     "max": parsed.max().date().isoformat(),
                 })
+        elif kind == "category":
+            nunique = s.nunique(dropna=True)
+            if nunique <= 0 or nunique > max_values:
+                continue
+            vals = [str(v) for v in s.dropna().unique().tolist()[:max_values]]
+            options.append({"column": name, "type": "category", "values": sorted(vals)})
+        else:
             continue
-        if nunique <= 0 or nunique > max_values:
-            continue
-        vals = [str(v) for v in s.dropna().unique().tolist()[:max_values]]
-        options.append({"column": str(col), "type": "category", "values": sorted(vals)})
         if len(options) >= max_columns:
             break
     return options

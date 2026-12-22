@@ -42,6 +42,7 @@ import insight_history
 import dashboard_store
 from dashboard_builder import CHART_TYPES, AGGREGATIONS, compute_chart_data, infer_columns, suggest_kpis
 from dashboard_filters import apply_dashboard_filters, collect_filter_options
+from table_analytics import build_table_view
 
 
 logger = logging.getLogger("bi_assistant")
@@ -330,6 +331,9 @@ async def upload_dataset(
             "filename": filename,
             "original_records": original_records,
             "cleaned_records": len(df),
+            "row_count": int(len(df)),
+            "column_count": int(len(df.columns)),
+            "columns": infer_columns(df),
             "analysis": analysis,
             "preview": preview,
             "dataset_id": state.meta["dataset_id"],
@@ -1716,13 +1720,63 @@ def preview_chart(
 def get_dataset_columns(dataset_id: int, workspace_id: int | None = Query(default=None), current_user=Depends(get_current_user)):
     ws_id = _resolve_workspace_id(current_user, workspace_id)
     record, df = _resolve_dataset_df(dataset_id, current_user, ws_id)
+    col_meta = infer_columns(df)
     return {
         "dataset_id": dataset_id,
         "filename": record.get("filename"),
-        "columns": infer_columns(df),
+        "columns": col_meta,
+        "column_count": int(len(df.columns)),
+        "row_count": int(len(df)),
+        "missing_values": {item["name"]: item["missing_count"] for item in col_meta},
         "filter_options": collect_filter_options(df),
         "suggested_kpis": suggest_kpis(df),
-        "row_count": int(len(df)),
+    }
+
+
+class TableQueryRequest(BaseModel):
+    search: str = Field(default="", max_length=200)
+    sort_by: str | None = Field(default=None, max_length=120)
+    sort_dir: str = Field(default="asc", max_length=10)
+    page: int = Field(default=1, ge=1, le=10000)
+    page_size: int = Field(default=25, ge=1, le=100)
+    columns: list[str] | None = None
+    filters: dict = Field(default_factory=dict)
+    group_by: str | list[str] | None = None
+    value_column: str | None = Field(default=None, max_length=120)
+    aggregation: str | None = Field(default=None, max_length=20)
+
+
+@app.post("/datasets/{dataset_id}/table")
+def get_dataset_table(
+    dataset_id: int,
+    request: TableQueryRequest | None = None,
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    record, df = _resolve_dataset_df(dataset_id, current_user, ws_id)
+    req = request or TableQueryRequest()
+    try:
+        result = build_table_view(
+            df,
+            search=req.search,
+            sort_by=req.sort_by,
+            sort_dir=req.sort_dir,
+            page=req.page,
+            page_size=req.page_size,
+            columns=req.columns,
+            filters=req.filters,
+            group_by=req.group_by,
+            value_column=req.value_column,
+            aggregation=req.aggregation,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {
+        "dataset_id": dataset_id,
+        "filename": record.get("filename"),
+        "filter_options": collect_filter_options(df),
+        **result,
     }
 
 
