@@ -227,3 +227,51 @@ export const changePassword = (payload) =>
   api.post("/auth/change-password", payload);
 
 export const logout = () => api.post("/auth/logout");
+
+const withToken = (token, config = {}) => (
+  token
+    ? { ...config, headers: { ...(config.headers || {}), Authorization: `Bearer ${token}` } }
+    : config
+);
+
+export const listNotifications = (token, params) =>
+  api.get("/notifications", withToken(token, { params }));
+
+export const markNotificationRead = (token, id, isRead) =>
+  api.patch(`/notifications/${id}`, { is_read: isRead }, withToken(token));
+
+export const markAllNotificationsRead = (token) =>
+  api.post("/notifications/read-all", null, withToken(token));
+
+export const clearReadNotifications = (token) =>
+  api.delete("/notifications/read", withToken(token));
+
+export const listReportSchedules = (token) =>
+  api.get("/report-schedules", withToken(token));
+
+export const createReportSchedule = (token, payload) =>
+  api.post("/report-schedules", payload, withToken(token));
+
+export const updateReportSchedule = (token, id, payload) =>
+  api.patch(`/report-schedules/${id}`, payload, withToken(token));
+
+export const deleteReportSchedule = (token, id) =>
+  api.delete(`/report-schedules/${id}`, withToken(token));
+
+export const runReportScheduleNow = (token, id) =>
+  api.post(`/report-schedules/${id}/run`, null, withToken(token));
+
+export const listAlertRules = (token) =>
+  api.get("/alert-rules", withToken(token));
+
+export const createAlertRule = (token, payload) =>
+  api.post("/alert-rules", payload, withToken(token));
+
+export const updateAlertRule = (token, id, payload) =>
+  api.patch(`/alert-rules/${id}`, payload, withToken(token));
+
+export const deleteAlertRule = (token, id) =>
+  api.delete(`/alert-rules/${id}`, withToken(token));
+
+export const evaluateAlertRules = (token) =>
+  api.post("/alert-rules/evaluate", null, withToken(token));

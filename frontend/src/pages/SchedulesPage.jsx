@@ -79,7 +79,7 @@ export default function SchedulesPage() {
     }
   }, [token]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { queueMicrotask(load); }, [load]);
 
   const onCreateSchedule = async (e) => {
     e.preventDefault();

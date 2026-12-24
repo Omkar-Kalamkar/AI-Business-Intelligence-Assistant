@@ -33,7 +33,7 @@ export default function NotificationsPage() {
     }
   }, [token]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { queueMicrotask(load); }, [load]);
 
   const toggleRead = async (n) => {
     try {
