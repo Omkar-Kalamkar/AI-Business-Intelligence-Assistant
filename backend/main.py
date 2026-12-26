@@ -15,6 +15,11 @@ from pydantic import BaseModel, Field
 from auth import current_admin, current_writer, get_current_user, router as auth_router
 import auth_db
 from ai_assistant import answer_question
+from chatbot_engine import (
+    answer_chatbot_question,
+    profile_dataset,
+    suggest_questions,
+)
 from analytics import generate_analysis, compare_sales
 from anomaly_detection import detect_anomalies, detect_trend_anomalies
 from data_processing import (
@@ -155,6 +160,12 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
+
+
+class MiniChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    dataset_id: int | None = Field(default=None, ge=1)
     history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
 
@@ -406,6 +417,63 @@ async def ask_question(
             status_code=500,
             detail="Unable to answer the question right now."
         )
+
+
+def _resolve_chatbot_dataset(current_user, dataset_id=None):
+    if dataset_id is not None:
+        record, df = _resolve_dataset_df(int(dataset_id), current_user, None)
+        return df, record.get("filename"), int(dataset_id)
+    ws_id = _workspace_id_for(current_user)
+    state = _dataset_states.get(_state_key(current_user["id"], ws_id), DatasetState())
+    if state.df is not None:
+        return state.df, state.meta.get("filename") if state.meta else None, None
+    raise HTTPException(
+        status_code=400,
+        detail="Please upload or select a dataset first."
+    )
+
+
+@app.get("/chatbot/profile")
+def chatbot_profile(
+    dataset_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    df, filename, resolved_id = _resolve_chatbot_dataset(current_user, dataset_id)
+    try:
+        profile = profile_dataset(df)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return {
+        "dataset_id": resolved_id,
+        "filename": filename,
+        "profile": profile,
+        "suggestions": suggest_questions(profile),
+    }
+
+
+@app.post("/chatbot/ask")
+def chatbot_ask(
+    request: MiniChatRequest,
+    current_user=Depends(get_current_user),
+):
+    df, filename, resolved_id = _resolve_chatbot_dataset(current_user, request.dataset_id)
+    history = [m.model_dump() for m in (request.history or [])][-10:]
+    try:
+        result = answer_chatbot_question(df, request.question, history=history)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        logger.exception("Mini chatbot question answering failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to answer the question right now."
+        )
+    return {
+        "question": request.question,
+        "dataset_id": resolved_id,
+        "filename": filename,
+        **result,
+    }
 
 
 @app.post("/compare")

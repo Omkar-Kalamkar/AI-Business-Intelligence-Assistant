@@ -40,8 +40,9 @@ import {
   Play
 } from "lucide-react";
 
-import { api, downloadReport, getApiError } from "./api";
+import { api, downloadReport, getApiError, listDatasets } from "./api";
 import { canWrite as canWriteRole, useAuth } from "./auth/authContext";
+import { useSelectedDataset } from "./dataset/useSelectedDataset";
 import { money } from "./format";
 import BusinessInsights from "./components/BusinessInsights";
 import HistoryPanel from "./components/HistoryPanel";
@@ -69,6 +70,7 @@ const COLORS = [
 
 function App() {
   const auth = useAuth();
+  const { setSelectedDataset } = useSelectedDataset() || {};
   const canWriteAction = auth?.user ? canWriteRole(auth.user) : false;
 
   const handleLogout = async () => {
@@ -279,6 +281,31 @@ function App() {
       );
 
       setData(response.data);
+
+      if (setSelectedDataset) {
+        const datasetKey = response.data.dataset_id || response.data.filename;
+        setSelectedDataset({
+          id: null,
+          filename: response.data.filename,
+          datasetKey,
+        });
+        if (typeof listDatasets === "function") {
+          listDatasets()
+            .then((res) => {
+              const match = (res?.data?.items || []).find(
+                (item) => item.filename === response.data.filename
+              );
+              if (match) {
+                setSelectedDataset({
+                  id: match.id,
+                  filename: match.filename,
+                  datasetKey,
+                });
+              }
+            })
+            .catch(() => {});
+        }
+      }
 
       // Reset chatbot and comparison after uploading new data
       setChatHistory([]);

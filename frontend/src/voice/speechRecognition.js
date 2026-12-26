@@ -1,9 +1,9 @@
-﻿const SpeechRecognitionApi =
+﻿const getSpeechRecognitionApi = () =>
   typeof window !== "undefined"
     ? window.SpeechRecognition || window.webkitSpeechRecognition
     : undefined;
 
-export const isSpeechRecognitionSupported = () => Boolean(SpeechRecognitionApi);
+export const isSpeechRecognitionSupported = () => Boolean(getSpeechRecognitionApi());
 
 export function createSpeechRecognizer({
   lang = "en-US",
@@ -14,6 +14,7 @@ export function createSpeechRecognizer({
   onEnd,
   onError,
 } = {}) {
+  const SpeechRecognitionApi = getSpeechRecognitionApi();
   if (!SpeechRecognitionApi) return null;
 
   const recognition = new SpeechRecognitionApi();

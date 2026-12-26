@@ -63,6 +63,11 @@ api.interceptors.response.use(
   }
 );
 
+export const getChatbotProfile = (datasetId = null) =>
+  api.get("/chatbot/profile", { params: datasetId ? { dataset_id: datasetId } : {} });
+
+export const askChatbot = (payload) => api.post("/chatbot/ask", payload);
+
 export const getApiError = (error, fallback) => {
   const data = error?.response?.data;
   const detail = data?.detail;

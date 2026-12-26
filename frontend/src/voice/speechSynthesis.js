@@ -5,6 +5,7 @@
 
 export function getVoicesSafe() {
   if (!isSpeechSynthesisSupported()) return [];
+  if (typeof window.speechSynthesis.getVoices !== "function") return [];
   return window.speechSynthesis.getVoices() || [];
 }
 
