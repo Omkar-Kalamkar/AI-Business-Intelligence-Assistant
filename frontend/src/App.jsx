@@ -352,7 +352,7 @@ function App() {
     stopSpeaking();
 
     const recognition = createSpeechRecognizer({
-      lang: navigator?.language || "en-US",
+      lang: "en-IN",
       interimResults: true,
       continuous: false,
       onStart: () => {

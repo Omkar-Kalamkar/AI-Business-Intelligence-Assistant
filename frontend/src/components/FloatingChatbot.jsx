@@ -183,7 +183,7 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
     }
     stopSpeaking();
     const recognition = createSpeechRecognizer({
-      lang: navigator?.language || "en-US",
+      lang: "en-IN",
       interimResults: false,
       continuous: false,
       onStart: () => setIsListening(true),

@@ -20,6 +20,7 @@ from chatbot_engine import (
     profile_dataset,
     suggest_questions,
 )
+from llm_chat import LLMChatError, ask_with_llm_plan
 from analytics import generate_analysis, compare_sales
 from anomaly_detection import detect_anomalies, detect_trend_anomalies
 from data_processing import (
@@ -459,7 +460,19 @@ def chatbot_ask(
     df, filename, resolved_id = _resolve_chatbot_dataset(current_user, request.dataset_id)
     history = [m.model_dump() for m in (request.history or [])][-10:]
     try:
-        result = answer_chatbot_question(df, request.question, history=history)
+        result = ask_with_llm_plan(df, request.question, history=history)
+    except LLMChatError:
+        logger.info("LLM chatbot plan unavailable; falling back to rule-based engine")
+        try:
+            result = answer_chatbot_question(df, request.question, history=history)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        except Exception:
+            logger.exception("Mini chatbot question answering failed")
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to answer the question right now."
+            )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception:

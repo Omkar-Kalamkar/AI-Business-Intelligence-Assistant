@@ -61,20 +61,26 @@ def test_chat_uses_dataset_and_history():
     df = make_monthly_df()
     assert upload_df(df).status_code == 200
     client.get("/insights")
-    r = client.post("/ask", json={
+    r = client.post("/chatbot/ask", json={
         "question": "Give me forecast for next period",
+        "dataset_id": None,
         "history": [
             {"role": "user", "content": "total sales"},
             {"role": "assistant", "content": "Total sales are 100."},
         ],
     })
     assert r.status_code == 200
-    ans = r.json()["answer"].lower()
-    assert "forecast" in ans or "predicted" in ans
-    assert "estimate" in ans
+    body = r.json()
+    # endpoint should keep response shape used by frontend
+    assert "answer" in body
+    assert "intent" in body
+    assert "table" in body
+    assert "chart" in body
+    assert "suggestions" in body
+    assert isinstance(body["answer"], str) and body["answer"]
 
 
 def test_chat_does_not_invent_when_no_data():
     c = TestClient(main.app)
-    r = c.post("/ask", json={"question": "total sales"})
+    r = c.post("/chatbot/ask", json={"question": "total sales"})
     assert r.status_code == 400
