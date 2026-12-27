@@ -28,6 +28,20 @@ import "./FloatingChatbot.css";
 
 const SUGGESTION_FALLBACK = ["Give me a complete summary of this dataset."];
 
+function MiniMeta({ meta }) {
+  if (!meta) return null;
+  const cols = Array.isArray(meta.columns_used) ? meta.columns_used : [];
+  const filters = Array.isArray(meta.filters) ? meta.filters : [];
+  return (
+    <div className="mini-meta">
+      <div><strong>Columns:</strong> {cols.length ? cols.join(", ") : "—"}</div>
+      <div><strong>Filters:</strong> {filters.length ? filters.map((f) => `${f.column} ${f.op} ${Array.isArray(f.value) ? f.value.join("|") : f.value}`).join("; ") : "none"}</div>
+      <div><strong>Calculation:</strong> {meta.calculation || "—"}</div>
+      <div><strong>Records:</strong> {meta.record_count ?? "—"}</div>
+    </div>
+  );
+}
+
 function MiniChart({ chart }) {
   if (!chart || !Array.isArray(chart.data) || chart.data.length === 0) return null;
   const values = chart.data.map((row) => Number(row.value) || 0);
@@ -242,6 +256,7 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
           table: data.table || null,
           chart: data.chart || null,
           suggestions: data.suggestions || [],
+          meta: data.meta || data.explanation || null,
         },
       ]);
       if (data.suggestions?.length) setSuggestions(data.suggestions);
@@ -377,6 +392,7 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
                     <p>{msg.answer}</p>
                     <MiniTable table={msg.table} />
                     <MiniChart chart={msg.chart} />
+                    <MiniMeta meta={msg.meta} />
                   </div>
                 </div>
               );

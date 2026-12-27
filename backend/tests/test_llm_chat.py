@@ -53,8 +53,11 @@ def test_execute_plan_filters_and_sums_without_model_math():
         "limit": 10,
         "chart_type": "none",
     }, schema)
-    result = llm_chat._execute_plan(sample_df(), plan)
-    assert result["answer"] == "Total of 'Sales' for Region eq South is 250.00 (based on 2 valid records)."
+    result = llm_chat._execute_plan(sample_df(), plan, date_columns=schema.get("date_columns"))
+    assert "Total of 'Sales'" in result["answer"]
+    assert "250.00" in result["answer"]
+    assert result["meta"]["filters"] == [{"column": "Region", "op": "eq", "value": "South"}]
+    assert result["meta"]["record_count"] == 2
     assert result["table"]["rows"][0]["value"] == 250.0
     assert result["chart"] is None
 
@@ -71,7 +74,7 @@ def test_execute_plan_grouped_count():
         "limit": 10,
         "chart_type": "bar",
     }, schema)
-    result = llm_chat._execute_plan(sample_df(), plan)
+    result = llm_chat._execute_plan(sample_df(), plan, date_columns=schema.get("date_columns"))
     assert "South" in result["answer"]
     assert result["table"]["rows"][0]["Region"] == "South"
     assert result["table"]["rows"][0]["sum(Quantity)"] == 4.0
@@ -90,11 +93,35 @@ def test_execute_plan_month_grouping_and_min():
         "limit": 10,
         "chart_type": "line",
     }, schema)
-    result = llm_chat._execute_plan(sample_df(), plan)
+    result = llm_chat._execute_plan(sample_df(), plan, date_columns=schema.get("date_columns"))
     # lowest month is 2025-01 with min profit 10
     assert "2025-01" in result["answer"]
     assert result["chart"]["type"] == "line"
     assert result["table"]["rows"][0]["Date"] == "2025-01"
+
+
+def test_apply_filters_date_comparison_works():
+    df = sample_df()
+    filters = [{"column": "Date", "op": "gte", "value": "2025-02-01"}]
+    out = llm_chat._apply_filters(df, filters, date_columns=["Date"])
+    assert out["Date"].tolist() == ["2025-02-01", "2025-02-20"]
+
+
+def test_apply_filters_raises_on_invalid_filter():
+    df = sample_df()
+    bad_cases = [
+        [{"column": "Missing", "op": "eq", "value": "x"}],
+        [{"column": "Region", "op": "badop", "value": "x"}],
+        [{"column": "Date", "op": "gte", "value": "not-a-date"}],
+        [{"column": "Sales", "op": "gt", "value": "NaNish"}],
+        [{"column": "Region", "op": "in", "value": "South"}],
+    ]
+    for filters in bad_cases:
+        try:
+            llm_chat._apply_filters(df, filters, date_columns=["Date"])
+            assert False, f"expected error for {filters}"
+        except llm_chat.LLMChatError:
+            pass
 
 
 def test_ask_with_llm_plan_uses_gemini_and_returns_safe_shape(monkeypatch):

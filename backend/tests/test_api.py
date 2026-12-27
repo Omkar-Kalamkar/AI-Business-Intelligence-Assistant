@@ -147,7 +147,9 @@ def test_ask_existing_behavior(normal_df):
     response = client.post("/ask", json={"question": "total sales"})
 
     assert response.status_code == 200
-    assert "Total sales" in response.json()["answer"]
+    body = response.json()
+    assert "Sales" in body["answer"]
+    assert body["meta"]["record_count"] == len(normal_df)
 
 
 def test_ask_anomaly_question_after_insights(anomaly_df):

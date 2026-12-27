@@ -741,10 +741,17 @@ def _missing_field_response(profile, question):
     has_date = bool(profile.get("date_columns"))
     missing = []
     for term in sorted(FIELD_TERMS):
-        if not re.search(r"\b" + term + r"s?\b", q):
+        if not re.search(r"\b" + re.escape(term) + r"s?\b", q):
             continue
-        if term in available:
+        # accept singular/plural/substring token match against available columns
+        if term in available or (term + "s") in available or (term + "es") in available:
             continue
+        if term.endswith("s") and term[:-1] in available:
+            continue
+        if any(term in tok or tok in term for tok in available):
+            # avoid overly loose matches for very short tokens
+            if len(term) >= 4 or term in available:
+                continue
         if term in {"date", "month", "year"} and has_date:
             continue
         missing.append(term)

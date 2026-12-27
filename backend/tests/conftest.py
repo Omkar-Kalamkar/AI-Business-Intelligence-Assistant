@@ -18,13 +18,16 @@ def isolated_db(tmp_path, monkeypatch):
         "JWT_SECRET_KEY", "test-secret-key-at-least-32-characters-long"
     )
     monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "60")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
     yield
 
 
 @pytest.fixture(autouse=True)
-def reset_app_state():
+def reset_app_state(monkeypatch):
     import auth
     import main
+    from chatbot_engine import answer_chatbot_question
 
     main.reset_dataset_states()
     main.app.dependency_overrides[auth.get_current_user] = lambda: {
@@ -36,6 +39,39 @@ def reset_app_state():
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
+
+    def fake_plan(df, question, history=None):
+        q = (question or "").strip().lower()
+        import re as _re
+        if _re.search(r"\b(hello|hi|hey|help|thanks|thank you)\b", q) or "what can you do" in q:
+            return {
+                "answer": "I can help with questions about the selected dataset. Ask about totals, averages, trends, comparisons, or filters.",
+                "intent": "chat",
+                "table": None,
+                "chart": None,
+                "suggestions": [],
+                "meta": {"columns_used": [], "filters": [], "calculation": "none (chat response)", "record_count": None},
+            }
+        result = answer_chatbot_question(df, question, history=history)
+        if result.get("intent") in {"missing_columns", "help", "no_dataset", "empty"}:
+            reason = result.get("answer") or "The question cannot be answered from this dataset."
+            return {
+                "answer": f"I don't know that from this dataset. {reason}",
+                "intent": "unknown",
+                "table": result.get("table"),
+                "chart": result.get("chart"),
+                "suggestions": result.get("suggestions") or [],
+                "meta": {"columns_used": [], "filters": [], "calculation": "unknown (unsupported by dataset)", "record_count": int(len(df))},
+            }
+        result.setdefault("meta", {
+            "columns_used": [],
+            "filters": [],
+            "calculation": "mocked-planner-pandas",
+            "record_count": int(len(df)),
+        })
+        return result
+
+    monkeypatch.setattr(main, "ask_with_llm_plan", fake_plan)
     yield
     main.app.dependency_overrides.clear()
 

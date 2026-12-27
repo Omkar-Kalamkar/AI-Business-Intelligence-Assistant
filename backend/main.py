@@ -14,9 +14,7 @@ from pydantic import BaseModel, Field
 
 from auth import current_admin, current_writer, get_current_user, router as auth_router
 import auth_db
-from ai_assistant import answer_question
 from chatbot_engine import (
-    answer_chatbot_question,
     profile_dataset,
     suggest_questions,
 )
@@ -379,6 +377,17 @@ def health():
     }
 
 
+def _safe_meta(meta):
+    if not isinstance(meta, dict):
+        return None
+    return {
+        "columns_used": list(meta.get("columns_used") or []),
+        "filters": list(meta.get("filters") or []),
+        "calculation": meta.get("calculation"),
+        "record_count": meta.get("record_count"),
+    }
+
+
 @app.post("/ask")
 async def ask_question(
     request: ChatRequest,
@@ -394,30 +403,47 @@ async def ask_question(
             detail="Please upload a dataset first."
         )
 
+    history = [m.model_dump() for m in (request.history or [])][-10:]
     try:
-        history = [m.model_dump() for m in (request.history or [])][-10:]
-        answer = answer_question(
-            state.df,
-            request.question,
-            insights=state.insights,
-            history=history,
-        )
-
+        llm_result = ask_with_llm_plan(state.df, request.question, history=history)
+        answer = llm_result.get("answer") or "I could not answer that question."
+        meta = _safe_meta(llm_result.get("meta") or llm_result.get("explanation"))
         return {
             "question": request.question,
             "answer": answer,
-            "context_used": bool(state.insights),
+            "context_used": False,
+            "intent": llm_result.get("intent"),
+            "meta": meta,
+            "table": llm_result.get("table"),
+            "chart": llm_result.get("chart"),
+            "suggestions": llm_result.get("suggestions") or [],
         }
-
-    except HTTPException:
-        raise
-
+    except LLMChatError as error:
+        logger.warning("LLM /ask unavailable: %s", error)
+        return {
+            "question": request.question,
+            "answer": "The assistant could not answer that question from the available data.",
+            "context_used": False,
+            "intent": "error",
+            "meta": _safe_meta({"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None}),
+            "table": None,
+            "chart": None,
+            "suggestions": [],
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
     except Exception:
         logger.exception("Question answering failed")
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to answer the question right now."
-        )
+        return {
+            "question": request.question,
+            "answer": "The assistant could not answer that question from the available data.",
+            "context_used": False,
+            "intent": "error",
+            "meta": _safe_meta({"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None}),
+            "table": None,
+            "chart": None,
+            "suggestions": [],
+        }
 
 
 def _resolve_chatbot_dataset(current_user, dataset_id=None):
@@ -461,31 +487,43 @@ def chatbot_ask(
     history = [m.model_dump() for m in (request.history or [])][-10:]
     try:
         result = ask_with_llm_plan(df, request.question, history=history)
-    except LLMChatError:
-        logger.info("LLM chatbot plan unavailable; falling back to rule-based engine")
-        try:
-            result = answer_chatbot_question(df, request.question, history=history)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error))
-        except Exception:
-            logger.exception("Mini chatbot question answering failed")
-            raise HTTPException(
-                status_code=500,
-                detail="Unable to answer the question right now."
-            )
+    except LLMChatError as error:
+        logger.warning("LLM chatbot plan unavailable: %s", error)
+        result = _with_safe_chat_error()
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception:
         logger.exception("Mini chatbot question answering failed")
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to answer the question right now."
-        )
+        result = _with_safe_chat_error()
+
+    result["meta"] = _safe_meta(result.get("meta") or result.get("explanation")) or _safe_meta(
+        {"columns_used": [], "filters": [], "calculation": "unknown", "record_count": None}
+    )
+    result.setdefault("table", None)
+    result.setdefault("chart", None)
+    result.setdefault("suggestions", [])
+    result.setdefault("intent", "unknown")
     return {
         "question": request.question,
         "dataset_id": resolved_id,
         "filename": filename,
         **result,
+    }
+
+
+def _with_safe_chat_error():
+    return {
+        "answer": "The assistant could not answer that question from the available data.",
+        "intent": "error",
+        "table": None,
+        "chart": None,
+        "suggestions": [],
+        "meta": {
+            "columns_used": [],
+            "filters": [],
+            "calculation": "unavailable (assistant error)",
+            "record_count": None,
+        },
     }
 
 

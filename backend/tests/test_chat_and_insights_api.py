@@ -84,3 +84,49 @@ def test_chat_does_not_invent_when_no_data():
     c = TestClient(main.app)
     r = c.post("/chatbot/ask", json={"question": "total sales"})
     assert r.status_code == 400
+
+
+def test_ask_endpoint_uses_llm_plan_when_available(monkeypatch):
+    df = make_monthly_df()
+    assert upload_df(df).status_code == 200
+    client.get("/insights")
+
+    called = {}
+
+    def fake_llm(df_arg, question, history=None):
+        called["question"] = question
+        called["history"] = history
+        called["rows"] = len(df_arg)
+        return {"answer": "LLM answer from plan", "intent": "x", "table": None, "chart": None, "suggestions": []}
+
+    monkeypatch.setattr(main, "ask_with_llm_plan", fake_llm)
+    r = client.post("/ask", json={
+        "question": "What were total sales in the South region?",
+        "history": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["answer"] == "LLM answer from plan"
+    assert body["question"] == "What were total sales in the South region?"
+    assert "context_used" in body
+    assert called["rows"] == len(df)
+    assert called["history"][0]["content"] == "hi"
+
+
+def test_ask_endpoint_returns_safe_error_on_llm_failure(monkeypatch):
+    import llm_chat
+    df = make_monthly_df()
+    assert upload_df(df).status_code == 200
+
+    def boom(*a, **k):
+        raise llm_chat.LLMChatError("no key")
+
+    monkeypatch.setattr(main, "ask_with_llm_plan", boom)
+    r = client.post("/ask", json={"question": "Give summary of this dataset"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["answer"] == "The assistant could not answer that question from the available data."
+    assert body["intent"] == "error"
+    assert body["meta"]["calculation"] == "unavailable (assistant error)"
+    assert body["question"] == "Give summary of this dataset"
+    assert "context_used" in body

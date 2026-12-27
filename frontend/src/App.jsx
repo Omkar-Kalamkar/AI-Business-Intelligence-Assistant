@@ -68,6 +68,20 @@ const COLORS = [
   "#ec4899"
 ];
 
+function ChatMeta({ meta }) {
+  if (!meta) return null;
+  const cols = Array.isArray(meta.columns_used) ? meta.columns_used : [];
+  const filters = Array.isArray(meta.filters) ? meta.filters : [];
+  return (
+    <div className="chat-meta">
+      <div><strong>Columns:</strong> {cols.length ? cols.join(", ") : "—"}</div>
+      <div><strong>Filters:</strong> {filters.length ? filters.map((f) => `${f.column} ${f.op} ${Array.isArray(f.value) ? f.value.join("|") : f.value}`).join("; ") : "none"}</div>
+      <div><strong>Calculation:</strong> {meta.calculation || "—"}</div>
+      <div><strong>Records:</strong> {meta.record_count ?? "—"}</div>
+    </div>
+  );
+}
+
 function App() {
   const auth = useAuth();
   const { setSelectedDataset } = useSelectedDataset() || {};
@@ -438,7 +452,8 @@ function App() {
         ...prev,
         {
           question: userQuestion,
-          answer: response.data.answer
+          answer: response.data.answer,
+          meta: response.data.meta || response.data.explanation || null
         }
       ]);
 
@@ -1243,6 +1258,7 @@ function App() {
                       )}
                     </div>
                     <p>{chat.answer}</p>
+                    <ChatMeta meta={chat.meta} />
                   </div>
                 </div>
               );

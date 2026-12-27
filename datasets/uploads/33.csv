@@ -1,0 +1,11 @@
+Order_ID,Product,Category,Quantity,Sales,Profit,Region
+101,Laptop,Electronics,2,80000,12000,North
+102,Mobile,Electronics,5,75000,10000,South
+103,Keyboard,Accessories,10,15000,3000,West
+104,Mouse,Accessories,8,8000,1500,East
+105,Monitor,Electronics,3,45000,7000,North
+106,Laptop,Electronics,1,40000,6000,West
+107,Mobile,Electronics,4,60000,8500,South
+108,Keyboard,Accessories,6,9000,1800,East
+109,Monitor,Electronics,2,30000,5000,North
+110,Mouse,Accessories,12,12000,2500,West
