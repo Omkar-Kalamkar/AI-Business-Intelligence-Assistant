@@ -19,6 +19,7 @@ from chatbot_engine import (
     suggest_questions,
 )
 from llm_chat import LLMChatError, ask_with_llm_plan
+from query_processor import try_answer_deterministically
 from analytics import generate_analysis, compare_sales
 from anomaly_detection import detect_anomalies, detect_trend_anomalies
 from data_processing import (
@@ -388,6 +389,53 @@ def _safe_meta(meta):
     }
 
 
+def _chat_response(question, result, context_used=False):
+    result = result or {}
+    return {
+        "question": question,
+        "answer": result.get("answer") or "I could not answer that question from the available data.",
+        "context_used": bool(context_used),
+        "intent": result.get("intent") or "unknown",
+        "meta": _safe_meta(result.get("meta") or result.get("explanation")) or _safe_meta(
+            {"columns_used": [], "filters": [], "calculation": "unknown", "record_count": None}
+        ),
+        "table": result.get("table"),
+        "chart": result.get("chart"),
+        "suggestions": result.get("suggestions") or [],
+    }
+
+
+def _deterministic_chat_result(df, question, history):
+    result = try_answer_deterministically(df, question, history=history)
+    if result is None:
+        result = {
+            "answer": "I couldn't confidently answer that from the dataset. Please ask a specific question about columns, totals, averages, trends, comparisons, or missing values.",
+            "intent": "clarify",
+            "table": None,
+            "chart": None,
+            "suggestions": [],
+            "meta": {"columns_used": [], "filters": [], "calculation": "none (clarification needed)", "record_count": int(len(df)) if df is not None else None},
+        }
+    return result
+
+
+def _is_confident_deterministic(result):
+    if not isinstance(result, dict):
+        return False
+    intent = str(result.get("intent") or "")
+    meta = result.get("meta") or {}
+    calc = str(meta.get("calculation") or "")
+    if intent in {"clarify", "no_match", "missing_columns", "unsupported", "unknown", "chat", "help"}:
+        return False
+    if intent in {"empty", "no_dataset"}:
+        return True
+    if intent in {"summary", "missing_values", "duplicates", "relationships", "unusual_patterns", "trend", "comparison", "recommendations", "findings", "group_comparison", "extremes", "average", "total", "record_count", "count", "existing_engine"}:
+        return True
+    if result.get("table") is not None or result.get("chart") is not None:
+        return True
+    return False
+
+
 @app.post("/ask")
 async def ask_question(
     request: ChatRequest,
@@ -404,46 +452,48 @@ async def ask_question(
         )
 
     history = [m.model_dump() for m in (request.history or [])][-10:]
+    local = None
+    try:
+        local = _deterministic_chat_result(state.df, request.question, history)
+    except Exception:
+        logger.exception("Deterministic /ask pre-check failed")
+        local = None
+
+    if _is_confident_deterministic(local):
+        return _chat_response(request.question, local, context_used=False)
+
     try:
         llm_result = ask_with_llm_plan(state.df, request.question, history=history)
-        answer = llm_result.get("answer") or "I could not answer that question."
-        meta = _safe_meta(llm_result.get("meta") or llm_result.get("explanation"))
-        return {
-            "question": request.question,
-            "answer": answer,
-            "context_used": False,
-            "intent": llm_result.get("intent"),
-            "meta": meta,
-            "table": llm_result.get("table"),
-            "chart": llm_result.get("chart"),
-            "suggestions": llm_result.get("suggestions") or [],
-        }
+        return _chat_response(request.question, llm_result, context_used=False)
     except LLMChatError as error:
-        logger.warning("LLM /ask unavailable: %s", error)
-        return {
-            "question": request.question,
-            "answer": "The assistant could not answer that question from the available data.",
-            "context_used": False,
-            "intent": "error",
-            "meta": _safe_meta({"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None}),
-            "table": None,
-            "chart": None,
-            "suggestions": [],
-        }
+        logger.warning("LLM /ask unavailable, using deterministic fallback: %s", error)
+        if local is not None:
+            return _chat_response(request.question, local, context_used=False)
+        try:
+            local = _deterministic_chat_result(state.df, request.question, history)
+            return _chat_response(request.question, local, context_used=False)
+        except Exception:
+            logger.exception("Deterministic /ask fallback failed")
+            return _chat_response(request.question, {
+                "answer": "I couldn't answer that question from the available data. Please rephrase it using column names from this dataset.",
+                "intent": "error",
+                "meta": {"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None},
+            }, context_used=False)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except Exception:
         logger.exception("Question answering failed")
-        return {
-            "question": request.question,
-            "answer": "The assistant could not answer that question from the available data.",
-            "context_used": False,
-            "intent": "error",
-            "meta": _safe_meta({"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None}),
-            "table": None,
-            "chart": None,
-            "suggestions": [],
-        }
+        if local is not None:
+            return _chat_response(request.question, local, context_used=False)
+        try:
+            local = _deterministic_chat_result(state.df, request.question, history)
+            return _chat_response(request.question, local, context_used=False)
+        except Exception:
+            return _chat_response(request.question, {
+                "answer": "I couldn't answer that question from the available data. Please rephrase it using column names from this dataset.",
+                "intent": "error",
+                "meta": {"columns_used": [], "filters": [], "calculation": "unavailable (assistant error)", "record_count": None},
+            }, context_used=False)
 
 
 def _resolve_chatbot_dataset(current_user, dataset_id=None):
@@ -485,16 +535,39 @@ def chatbot_ask(
 ):
     df, filename, resolved_id = _resolve_chatbot_dataset(current_user, request.dataset_id)
     history = [m.model_dump() for m in (request.history or [])][-10:]
+    local = None
     try:
-        result = ask_with_llm_plan(df, request.question, history=history)
-    except LLMChatError as error:
-        logger.warning("LLM chatbot plan unavailable: %s", error)
-        result = _with_safe_chat_error()
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error))
+        local = _deterministic_chat_result(df, request.question, history)
     except Exception:
-        logger.exception("Mini chatbot question answering failed")
-        result = _with_safe_chat_error()
+        logger.exception("Deterministic /chatbot/ask pre-check failed")
+        local = None
+
+    if _is_confident_deterministic(local):
+        result = local
+    else:
+        try:
+            result = ask_with_llm_plan(df, request.question, history=history)
+        except LLMChatError as error:
+            logger.warning("LLM /chatbot/ask unavailable, using deterministic fallback: %s", error)
+            if local is not None:
+                result = local
+            else:
+                try:
+                    result = _deterministic_chat_result(df, request.question, history)
+                except Exception:
+                    logger.exception("Deterministic /chatbot/ask fallback failed")
+                    result = _with_safe_chat_error()
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        except Exception:
+            logger.exception("Mini chatbot question answering failed")
+            if local is not None:
+                result = local
+            else:
+                try:
+                    result = _deterministic_chat_result(df, request.question, history)
+                except Exception:
+                    result = _with_safe_chat_error()
 
     result["meta"] = _safe_meta(result.get("meta") or result.get("explanation")) or _safe_meta(
         {"columns_used": [], "filters": [], "calculation": "unknown", "record_count": None}

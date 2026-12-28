@@ -1,0 +1,25 @@
+Order_Date,Region,City,Product,Category,Customer_ID,Quantity,Unit_Cost,Unit_Price,Revenue,Profit,Sales_Channel
+2026-01-03,North,Pune,Laptop,Electronics,CUST-001,2,52000,78000,104000,26000,Online
+2026-01-05,West,Mumbai,Mobile,Electronics,CUST-002,5,18000,25000,90000,35000,Retail
+2026-01-08,South,Bengaluru,Office Chair,Furniture,CUST-003,4,4500,6500,18000,8000,Online
+2026-01-12,North,Delhi,Monitor,Electronics,CUST-004,3,9000,12500,27000,10500,Retail
+2026-02-02,West,Mumbai,Laptop,Electronics,CUST-001,1,52000,78000,52000,26000,Online
+2026-02-07,East,Kolkata,Desk,Furniture,CUST-005,2,7000,10500,14000,7000,Retail
+2026-02-11,South,Chennai,Mobile,Electronics,CUST-006,4,18000,25000,72000,28000,Online
+2026-02-18,North,Pune,Monitor,Electronics,CUST-007,6,9000,12500,54000,21000,Online
+2026-03-01,West,Mumbai,Office Chair,Furniture,CUST-003,3,4500,6500,13500,6000,Retail
+2026-03-06,East,Kolkata,Laptop,Electronics,CUST-008,2,52000,78000,104000,52000,Online
+2026-03-14,South,Bengaluru,Desk,Furniture,CUST-009,5,7000,10500,35000,17500,Retail
+2026-03-20,North,Delhi,Mobile,Electronics,CUST-010,7,18000,25000,126000,49000,Online
+2026-04-04,West,Pune,Monitor,Electronics,CUST-004,2,9000,12500,18000,7000,Retail
+2026-04-09,East,Kolkata,Office Chair,Furniture,CUST-005,6,4500,6500,27000,12000,Online
+2026-04-15,South,Chennai,Laptop,Electronics,CUST-011,1,52000,78000,52000,26000,Retail
+2026-04-22,North,Pune,Desk,Furniture,CUST-012,4,7000,10500,28000,14000,Online
+2026-05-02,West,Mumbai,Mobile,Electronics,CUST-002,8,18000,25000,144000,56000,Retail
+2026-05-10,East,Kolkata,Monitor,Electronics,CUST-013,5,9000,12500,45000,17500,Online
+2026-05-17,South,Bengaluru,Office Chair,Furniture,CUST-014,2,4500,6500,9000,4000,Retail
+2026-05-25,North,Delhi,Laptop,Electronics,CUST-015,3,52000,78000,156000,78000,Online
+2026-06-03,West,Pune,Desk,Furniture,CUST-009,3,7000,10500,21000,10500,Retail
+2026-06-11,East,Kolkata,Mobile,Electronics,CUST-016,6,18000,25000,108000,42000,Online
+2026-06-19,South,Chennai,Monitor,Electronics,CUST-017,4,9000,12500,36000,14000,Retail
+2026-06-26,North,Pune,Office Chair,Furniture,CUST-018,5,4500,6500,22500,10000,Online

@@ -120,7 +120,7 @@ def test_no_match_filter_returns_message(monkeypatch):
     assert body["meta"]["filters"][0]["column"] == "Region"
 
 
-def test_llm_unavailable_no_fallback(monkeypatch):
+def test_llm_unavailable_uses_deterministic_fallback(monkeypatch):
     upload_df(make_df(), "nofallback.csv")
 
     def boom(df, question, history=None):
@@ -129,9 +129,18 @@ def test_llm_unavailable_no_fallback(monkeypatch):
     monkeypatch.setattr(main, "ask_with_llm_plan", boom)
     for route in ["/chatbot/ask", "/ask"]:
         r = client.post(route, json={"question": "total sales"})
+        assert r.status_code == 200
         body = r.json()
-        assert body["answer"] == "The assistant could not answer that question from the available data."
-        assert body["intent"] == "error"
+        assert body["intent"] != "error"
+        assert "450" in body["answer"]
+        assert body["meta"]["record_count"] == 3
+        assert body["meta"]["calculation"]
+
+    r = client.post("/chatbot/ask", json={"question": "what is customer satisfaction?"})
+    body = r.json()
+    assert r.status_code == 200
+    assert body["intent"] in {"missing_columns", "clarify", "unsupported", "unknown"}
+    assert "could not answer that question from the available data" not in body["answer"].lower()
 
 
 def test_query_meta_present_and_pandas_numbers(monkeypatch):
