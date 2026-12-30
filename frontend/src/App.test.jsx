@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   deleteReport: vi.fn(),
   downloadCurrentReport: vi.fn(),
   downloadReportFile: vi.fn(),
+  listDatasets: vi.fn(() => Promise.resolve({ data: { items: [] } })),
 }));
 
 vi.mock("./api", () => ({
@@ -29,6 +30,7 @@ vi.mock("./api", () => ({
   deleteReport: mocks.deleteReport,
   downloadCurrentReport: mocks.downloadCurrentReport,
   downloadReportFile: mocks.downloadReportFile,
+  listDatasets: mocks.listDatasets,
   getApiError: (error, fallback) =>
     error?.response?.data?.detail || fallback,
 }));

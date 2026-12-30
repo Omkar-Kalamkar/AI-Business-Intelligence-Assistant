@@ -37,13 +37,16 @@ import {
   Square,
   Volume2,
   Pause,
-  Play
+  Play,
+  Trash2
 } from "lucide-react";
 
 import { api, downloadReport, getApiError, listDatasets } from "./api";
 import { canWrite as canWriteRole, useAuth } from "./auth/authContext";
 import { useSelectedDataset } from "./dataset/useSelectedDataset";
 import { money } from "./format";
+import DatasetSelector from "./components/chat/DatasetSelector";
+import { ChatChart, ChatFollowups, ChatMeta, ChatTable } from "./components/chat/ChatResponseParts";
 import BusinessInsights from "./components/BusinessInsights";
 import HistoryPanel from "./components/HistoryPanel";
 import ReportsPanel from "./components/ReportsPanel";
@@ -68,23 +71,15 @@ const COLORS = [
   "#ec4899"
 ];
 
-function ChatMeta({ meta }) {
-  if (!meta) return null;
-  const cols = Array.isArray(meta.columns_used) ? meta.columns_used : [];
-  const filters = Array.isArray(meta.filters) ? meta.filters : [];
-  return (
-    <div className="chat-meta">
-      <div><strong>Columns:</strong> {cols.length ? cols.join(", ") : "—"}</div>
-      <div><strong>Filters:</strong> {filters.length ? filters.map((f) => `${f.column} ${f.op} ${Array.isArray(f.value) ? f.value.join("|") : f.value}`).join("; ") : "none"}</div>
-      <div><strong>Calculation:</strong> {meta.calculation || "—"}</div>
-      <div><strong>Records:</strong> {meta.record_count ?? "—"}</div>
-    </div>
-  );
-}
+const DEFAULT_CHAT_SUGGESTIONS = [
+  "Which product generated the highest sales?",
+  "What is the total profit?",
+  "Summarize the key trends in this dataset."
+];
 
 function App() {
   const auth = useAuth();
-  const { setSelectedDataset } = useSelectedDataset() || {};
+  const { selectedDataset, setSelectedDataset } = useSelectedDataset() || {};
   const canWriteAction = auth?.user ? canWriteRole(auth.user) : false;
 
   const handleLogout = async () => {
@@ -116,6 +111,10 @@ function App() {
   const [question, setQuestion] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
   const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [chatProfile, setChatProfile] = useState(null);
+  const [chatSuggestions, setChatSuggestions] = useState(DEFAULT_CHAT_SUGGESTIONS);
+  const previousDatasetRef = useRef(selectedDataset?.id ?? null);
 
   // Voice states
   const [isListening, setIsListening] = useState(false);
@@ -149,6 +148,42 @@ function App() {
       chatEndRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [chatHistory, chatLoading]);
+
+  useEffect(() => {
+    let active = true;
+    const options = selectedDataset?.id
+      ? { params: { dataset_id: selectedDataset.id } }
+      : {};
+    api.get("/chatbot/profile", options)
+      .then((response) => {
+        if (!active) return;
+        const profile = response?.data?.profile || null;
+        const suggestions = response?.data?.suggestions;
+        setChatProfile(profile);
+        setChatSuggestions(
+          Array.isArray(suggestions) && suggestions.length
+            ? suggestions
+            : DEFAULT_CHAT_SUGGESTIONS
+        );
+      })
+      .catch(() => {
+        if (!active) return;
+        setChatProfile(null);
+        setChatSuggestions(DEFAULT_CHAT_SUGGESTIONS);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedDataset?.id]);
+
+  useEffect(() => {
+    const currentId = selectedDataset?.id ?? null;
+    if (previousDatasetRef.current === currentId) return;
+    previousDatasetRef.current = currentId;
+    setChatHistory([]);
+    setQuestion("");
+    setChatError("");
+  }, [selectedDataset?.id]);
 
   useEffect(() => {
     speakerRef.current = createSpeaker();
@@ -195,6 +230,13 @@ function App() {
     setSpeakingIndex(null);
     setSpeechPaused(false);
   }, []);
+
+  function clearConversation() {
+    setChatHistory([]);
+    setQuestion("");
+    setChatError("");
+    stopSpeaking();
+  }
 
   const speakText = useCallback((text, index) => {
     if (!speakerRef.current?.supported) {
@@ -426,12 +468,13 @@ function App() {
 
     if (!userQuestion || chatLoading || chatRequest.current) return;
 
-    if (!data) {
-      setError("Please upload a dataset first.");
+    if (!data && !selectedDataset?.id) {
+      setError("Please upload or select a dataset first.");
       return;
     }
 
     setError("");
+    setChatError("");
     chatRequest.current = true;
     setChatLoading(true);
     setQuestion("");
@@ -441,21 +484,30 @@ function App() {
         "/ask",
         {
           question: userQuestion,
+          dataset_id: selectedDataset?.id || null,
           history: chatHistory.slice(-8).flatMap((c) => ([
             { role: "user", content: c.question },
             { role: "assistant", content: c.answer }
           ]))
         }
       );
+      const payload = response.data || {};
 
       setChatHistory((prev) => [
         ...prev,
         {
           question: userQuestion,
-          answer: response.data.answer,
-          meta: response.data.meta || response.data.explanation || null
+          answer: payload.answer || "No answer was returned.",
+          meta: payload.meta || payload.explanation || null,
+          table: payload.table || null,
+          chart: payload.chart || null,
+          suggestions: payload.suggestions || [],
+          intent: payload.intent || null,
+          error: payload.error || null
         }
       ]);
+      if (payload.suggestions?.length) setChatSuggestions(payload.suggestions);
+      if (payload.error) setChatError(payload.error);
 
     } catch (err) {
       const message = getApiError(err, "Unable to get an answer.");
@@ -464,9 +516,11 @@ function App() {
         ...prev,
         {
           question: userQuestion,
-          answer: message
+          answer: message,
+          error: message
         }
       ]);
+      setChatError(message);
 
     } finally {
       chatRequest.current = false;
@@ -1169,7 +1223,27 @@ function App() {
                 <MessageCircle size={22} />
                 AI Business Assistant
               </h2>
-              <p className="muted-note">Ask questions about your uploaded sales data in plain language.</p>
+              <p className="muted-note">
+                {selectedDataset?.filename || data?.filename
+                  ? `Analyzing ${selectedDataset?.filename || data?.filename} · `
+                  : ""}
+                {chatProfile
+                  ? `${chatProfile.row_count?.toLocaleString()} rows · ${chatProfile.column_count} columns`
+                  : "Ask questions about the selected dataset in plain language."}
+              </p>
+            </div>
+            <div className="chat-controls">
+              <DatasetSelector />
+              <button
+                type="button"
+                className="voice-settings-toggle"
+                onClick={clearConversation}
+                disabled={!chatHistory.length && !question}
+                aria-label="Clear conversation"
+                title="Clear conversation"
+              >
+                <Trash2 size={14} /> Clear
+              </button>
             </div>
           </div>
 
@@ -1178,11 +1252,7 @@ function App() {
               <div className="chat-empty-state">
                 <p className="chat-empty-title">Try asking a question</p>
                 <div className="chat-suggestions">
-                  {[
-                    "Which product generated the highest sales?",
-                    "What is the total profit?",
-                    "Summarize the key trends in this dataset."
-                  ].map((suggestion) => (
+                  {chatSuggestions.map((suggestion) => (
                     <button
                       key={suggestion}
                       type="button"
@@ -1258,7 +1328,10 @@ function App() {
                       )}
                     </div>
                     <p>{chat.answer}</p>
+                    <ChatTable table={chat.table} />
+                    <ChatChart chart={chat.chart} />
                     <ChatMeta meta={chat.meta} />
+                    <ChatFollowups suggestions={chat.suggestions} onSelect={(text) => setQuestion(text)} />
                   </div>
                 </div>
               );
@@ -1318,6 +1391,10 @@ function App() {
               </button>
             </div>
           </div>
+
+          {chatError && (
+            <p className="inline-error" role="alert">{chatError}</p>
+          )}
 
           {(interimTranscript || voiceError) && (
             <div className="voice-feedback">

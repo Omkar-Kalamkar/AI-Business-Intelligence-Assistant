@@ -11,11 +11,15 @@ import {
   Trash2,
   Database,
   Sparkles,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 
 import { askChatbot, getApiError, getChatbotProfile } from "../api";
 import { useAuth } from "../auth/authContext";
 import { useSelectedDataset } from "../dataset/useSelectedDataset";
+import DatasetSelector from "./chat/DatasetSelector";
+import { ChatChart, ChatFollowups, ChatMeta, ChatTable } from "./chat/ChatResponseParts";
 import {
   createSpeechRecognizer,
   isSpeechRecognitionSupported,
@@ -28,73 +32,7 @@ import "./FloatingChatbot.css";
 
 const SUGGESTION_FALLBACK = ["Give me a complete summary of this dataset."];
 
-function MiniMeta({ meta }) {
-  if (!meta) return null;
-  const cols = Array.isArray(meta.columns_used) ? meta.columns_used : [];
-  const filters = Array.isArray(meta.filters) ? meta.filters : [];
-  return (
-    <div className="mini-meta">
-      <div><strong>Columns:</strong> {cols.length ? cols.join(", ") : "—"}</div>
-      <div><strong>Filters:</strong> {filters.length ? filters.map((f) => `${f.column} ${f.op} ${Array.isArray(f.value) ? f.value.join("|") : f.value}`).join("; ") : "none"}</div>
-      <div><strong>Calculation:</strong> {meta.calculation || "—"}</div>
-      <div><strong>Records:</strong> {meta.record_count ?? "—"}</div>
-    </div>
-  );
-}
-
-function MiniChart({ chart }) {
-  if (!chart || !Array.isArray(chart.data) || chart.data.length === 0) return null;
-  const values = chart.data.map((row) => Number(row.value) || 0);
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  return (
-    <div className="mini-chart" aria-label={chart.title || "Chart"}>
-      <span className="mini-chart-title">{chart.title}</span>
-      <div className="mini-chart-bars">
-        {chart.data.map((row, index) => {
-          const pct = Math.max(6, ((Number(row.value) || 0) - min) / span * 100);
-          return (
-            <div key={`${row.label}-${index}`} className="mini-chart-col" title={`${row.label}: ${row.value}`}>
-              <div className="mini-chart-bar" style={{ height: `${pct}%` }} />
-              <span className="mini-chart-label">{String(row.label).slice(0, 8)}</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function MiniTable({ table }) {
-  if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows) || !table.rows.length) {
-    return null;
-  }
-  return (
-    <div className="mini-table-wrap">
-      <table className="mini-table">
-        <thead>
-          <tr>
-            {table.columns.map((col) => (
-              <th key={col}>{col}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {table.rows.map((row, index) => (
-            <tr key={index}>
-              {table.columns.map((col) => (
-                <td key={col}>{row[col] ?? "—"}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized }) {
+function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, setMinimized, setExpanded }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -257,9 +195,11 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
           chart: data.chart || null,
           suggestions: data.suggestions || [],
           meta: data.meta || data.explanation || null,
+          error: data.error || null,
         },
       ]);
       if (data.suggestions?.length) setSuggestions(data.suggestions);
+      if (data.error) setError(data.error);
     } catch (err) {
       setError(getApiError(err, "Unable to get an answer right now."));
     } finally {
@@ -283,7 +223,10 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
   return (
     <div className="floating-chatbot-root">
       {open && !minimized && (
-        <section className="floating-chatbot-window" aria-label="InsightAI Assistant chat">
+        <section
+          className={`floating-chatbot-window${expanded ? " is-expanded" : ""}`}
+          aria-label="InsightAI Assistant chat"
+        >
           <header className="floating-chatbot-header">
             <div className="floating-chatbot-title">
               <span className="floating-chatbot-avatar">
@@ -310,6 +253,15 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
               <button
                 type="button"
                 className="floating-chatbot-icon"
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-label={expanded ? "Collapse assistant" : "Expand assistant"}
+                title={expanded ? "Collapse" : "Expand"}
+              >
+                {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+              <button
+                type="button"
+                className="floating-chatbot-icon"
                 onClick={() => setMinimized(true)}
                 aria-label="Minimize assistant"
                 title="Minimize"
@@ -322,6 +274,7 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
                 onClick={() => {
                   setOpen(false);
                   setMinimized(false);
+                  setExpanded(false);
                   stopSpeaking();
                   if (isListening) stopListening();
                 }}
@@ -333,14 +286,17 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
             </div>
           </header>
 
-          {profile && (
-            <div className="floating-chatbot-context">
-              {profile.row_count?.toLocaleString()} rows · {profile.column_count} columns ·{" "}
-              {profile.numeric_columns?.length || 0} numeric ·{" "}
-              {profile.categorical_columns?.length || 0} categorical ·{" "}
-              {profile.date_columns?.length || 0} date
-            </div>
-          )}
+          <div className="floating-chatbot-context">
+            <DatasetSelector compact />
+            {profile && (
+              <span>
+                {profile.row_count?.toLocaleString()} rows · {profile.column_count} columns ·{" "}
+                {profile.numeric_columns?.length || 0} numeric ·{" "}
+                {profile.categorical_columns?.length || 0} categorical ·{" "}
+                {profile.date_columns?.length || 0} date
+              </span>
+            )}
+          </div>
 
           <div className="floating-chatbot-messages" ref={scrollRef} aria-live="polite">
             {messages.length === 0 && (
@@ -390,9 +346,14 @@ function FloatingChatbotPanel({ dataset, open, minimized, setOpen, setMinimized 
                       )}
                     </div>
                     <p>{msg.answer}</p>
-                    <MiniTable table={msg.table} />
-                    <MiniChart chart={msg.chart} />
-                    <MiniMeta meta={msg.meta} />
+                    <ChatTable table={msg.table} />
+                    <ChatChart chart={msg.chart} />
+                    <ChatMeta meta={msg.meta} className="mini-meta" />
+                    <ChatFollowups
+                      suggestions={msg.suggestions}
+                      onSelect={sendQuestion}
+                      className="floating-chatbot-suggestions"
+                    />
                   </div>
                 </div>
               );
@@ -477,6 +438,7 @@ export default function FloatingChatbot() {
   const { selectedDataset } = useSelectedDataset() || {};
   const [open, setOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const signature = selectedDataset?.id
     ? `id:${selectedDataset.id}`
     : `name:${selectedDataset?.filename || ""}`;
@@ -488,8 +450,10 @@ export default function FloatingChatbot() {
       dataset={selectedDataset}
       open={open}
       minimized={minimized}
+      expanded={expanded}
       setOpen={setOpen}
       setMinimized={setMinimized}
+      setExpanded={setExpanded}
     />
   );
 }

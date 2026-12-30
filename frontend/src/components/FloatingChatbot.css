@@ -42,6 +42,11 @@
   overflow: hidden;
 }
 
+.floating-chatbot-window.is-expanded {
+  width: 620px;
+  height: min(760px, calc(100vh - 100px));
+}
+
 .floating-chatbot-header {
   display: flex;
   align-items: center;

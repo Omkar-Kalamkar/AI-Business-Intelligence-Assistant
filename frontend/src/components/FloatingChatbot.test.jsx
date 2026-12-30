@@ -6,12 +6,14 @@ import FloatingChatbot from "./FloatingChatbot";
 const mocks = vi.hoisted(() => ({
   getChatbotProfile: vi.fn(),
   askChatbot: vi.fn(),
+  listDatasets: vi.fn(),
   getApiError: vi.fn((error, fallback) => error?.response?.data?.detail || fallback),
 }));
 
 vi.mock("../api", () => ({
   getChatbotProfile: mocks.getChatbotProfile,
   askChatbot: mocks.askChatbot,
+  listDatasets: mocks.listDatasets,
   getApiError: mocks.getApiError,
 }));
 
@@ -19,9 +21,15 @@ vi.mock("../auth/authContext", () => ({
   useAuth: () => ({ user: { id: 1, email: "a@b.com", role: "viewer" } }),
 }));
 
-const datasetContext = vi.hoisted(() => ({ selectedDataset: null }));
+const datasetContext = vi.hoisted(() => ({
+  selectedDataset: null,
+  setSelectedDataset: vi.fn(),
+}));
 vi.mock("../dataset/useSelectedDataset", () => ({
-  useSelectedDataset: () => ({ selectedDataset: datasetContext.selectedDataset }),
+  useSelectedDataset: () => ({
+    selectedDataset: datasetContext.selectedDataset,
+    setSelectedDataset: datasetContext.setSelectedDataset,
+  }),
 }));
 
 const profileResponse = {
@@ -65,9 +73,13 @@ const answerResponse = {
 describe("FloatingChatbot", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    datasetContext.selectedDataset = { id: 7, filename: "sales.csv" };
+    datasetContext.selectedDataset = { id: 7, filename: "sales.csv", datasetKey: 7 };
+    datasetContext.setSelectedDataset = vi.fn((next) => {
+      datasetContext.selectedDataset = next;
+    });
     mocks.getChatbotProfile.mockResolvedValue({ data: profileResponse });
     mocks.askChatbot.mockResolvedValue({ data: answerResponse });
+    mocks.listDatasets.mockResolvedValue({ data: { items: [] } });
     window.SpeechRecognition = undefined;
     window.webkitSpeechRecognition = undefined;
     window.speechSynthesis = undefined;
@@ -254,5 +266,68 @@ describe("FloatingChatbot", () => {
     fireEvent.click(speaker);
     expect(speak).toHaveBeenCalled();
     expect(cancel).toHaveBeenCalled();
+  });
+
+  it("expands and collapses the mini assistant window", async () => {
+    render(<FloatingChatbot />);
+    fireEvent.click(screen.getByLabelText(/Open InsightAI Assistant/i));
+    await screen.findByText("InsightAI Assistant");
+
+    const expand = screen.getByLabelText(/Expand assistant/i);
+    fireEvent.click(expand);
+
+    const collapse = screen.getByLabelText(/Collapse assistant/i);
+    expect(collapse.closest(".floating-chatbot-window")).toHaveClass("is-expanded");
+
+    fireEvent.click(collapse);
+    expect(screen.getByLabelText(/Expand assistant/i).closest(".floating-chatbot-window"))
+      .not.toHaveClass("is-expanded");
+  });
+
+  it("switches datasets through the shared selector and scopes subsequent questions", async () => {
+    mocks.listDatasets.mockResolvedValue({
+      data: { items: [{ id: 7, filename: "sales.csv" }, { id: 12, filename: "employees.csv" }] },
+    });
+    mocks.getChatbotProfile.mockResolvedValue({
+      data: {
+        dataset_id: 12,
+        filename: "employees.csv",
+        profile: {
+          row_count: 10,
+          column_count: 3,
+          numeric_columns: ["Salary"],
+          categorical_columns: ["Department"],
+          date_columns: [],
+        },
+        suggestions: ["What is the average of Salary?"],
+      },
+    });
+
+    const { rerender } = render(<FloatingChatbot />);
+    fireEvent.click(screen.getByLabelText(/Open InsightAI Assistant/i));
+    const selector = await screen.findByLabelText("Select dataset");
+    expect(mocks.listDatasets).toHaveBeenCalled();
+
+    fireEvent.change(selector, { target: { value: "12" } });
+    expect(datasetContext.setSelectedDataset).toHaveBeenCalledWith({
+      id: 12,
+      filename: "employees.csv",
+      datasetKey: 12,
+    });
+    rerender(<FloatingChatbot />);
+
+    expect(await screen.findByText("What is the average of Salary?")).toBeInTheDocument();
+    expect(mocks.getChatbotProfile).toHaveBeenLastCalledWith(12);
+    expect(screen.queryByText("Laptop leads with 5,500.")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Ask InsightAI Assistant a question/i), {
+      target: { value: "What is the average of Salary?" },
+    });
+    fireEvent.click(screen.getByLabelText(/Send message/i));
+    await waitFor(() => expect(mocks.askChatbot).toHaveBeenCalledWith({
+      question: "What is the average of Salary?",
+      dataset_id: 12,
+      history: [],
+    }));
   });
 });

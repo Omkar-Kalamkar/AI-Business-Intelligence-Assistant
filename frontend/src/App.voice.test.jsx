@@ -13,6 +13,7 @@ vi.mock("./api", () => ({
   deleteReport: vi.fn(),
   downloadCurrentReport: vi.fn(),
   downloadReportFile: vi.fn(),
+  listDatasets: vi.fn(() => Promise.resolve({ data: { items: [] } })),
 }));
 
 vi.mock("./auth/authContext", () => ({

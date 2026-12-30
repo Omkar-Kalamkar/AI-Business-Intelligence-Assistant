@@ -1,0 +1,77 @@
+.chat-message-ai .mini-table {
+  font-size: 12px;
+}
+
+.chat-message-ai .mini-table th,
+.chat-message-ai .mini-table td {
+  padding: 7px 10px;
+}
+
+.chat-message-ai .mini-table-wrap {
+  max-height: 220px;
+}
+
+.chat-message-ai .mini-chart-bars {
+  height: 96px;
+}
+
+.chat-message-ai .mini-chart-bar {
+  max-width: 34px;
+}
+
+.chat-message-ai .mini-meta {
+  font-size: 11px;
+}
+
+.chat-followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.chat-followup {
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-followup:hover {
+  background: #e0e7ff;
+}
+
+.chat-dataset-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+  font-size: 12px;
+}
+
+.chat-dataset-selector select {
+  max-width: 210px;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+}
+
+.chat-dataset-selector.is-compact select {
+  max-width: 132px;
+  padding: 3px 6px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.chat-dataset-selector.is-compact option {
+  color: #1e293b;
+  background: #ffffff;
+}
