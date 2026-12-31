@@ -554,9 +554,10 @@ def _resolve_chatbot_dataset(current_user, dataset_id=None):
 @app.get("/chatbot/profile")
 def chatbot_profile(
     dataset_id: int | None = Query(default=None),
+    workspace_id: int | None = Query(default=None),
     current_user=Depends(get_current_user),
 ):
-    df, filename, resolved_id = _resolve_chat_dataset(current_user, dataset_id)
+    df, filename, resolved_id = _resolve_chat_dataset(current_user, dataset_id, workspace_id)
     try:
         profile = profile_dataset(df)
     except ValueError as error:
@@ -571,10 +572,11 @@ def chatbot_profile(
 
 @app.post("/chatbot/ask")
 def chatbot_ask(
-    request: MiniChatRequest,
+    request: ChatRequest,
+    workspace_id: int | None = Query(default=None),
     current_user=Depends(get_current_user),
 ):
-    df, filename, resolved_id = _resolve_chat_dataset(current_user, request.dataset_id)
+    df, filename, resolved_id = _resolve_chat_dataset(current_user, request.dataset_id, workspace_id)
     history = [m.model_dump() for m in (request.history or [])][-10:]
     result = _answer_with_business_ai(df, request.question, history)
     return _chat_payload(
