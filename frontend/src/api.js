@@ -68,6 +68,13 @@ export const getChatbotProfile = (datasetId = null) =>
 
 export const askChatbot = (payload) => api.post("/chatbot/ask", payload);
 
+export const createConversation = (datasetId = null) =>
+  api.post("/conversations", null, { params: datasetId ? { dataset_id: datasetId } : {} });
+
+export const listConversations = (params = {}) => api.get("/conversations", { params });
+
+export const getConversation = (conversationId) => api.get(`/conversations/${conversationId}`);
+
 export const getApiError = (error, fallback) => {
   const data = error?.response?.data;
   const detail = data?.detail;

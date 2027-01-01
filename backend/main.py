@@ -18,6 +18,7 @@ from chatbot_engine import (
     profile_dataset,
     suggest_questions,
 )
+import conversation_memory
 from llm_chat import LLMChatError, ask_with_llm_plan
 from query_processor import try_answer_deterministically
 from analytics import generate_analysis, compare_sales
@@ -161,12 +162,14 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     dataset_id: int | None = Field(default=None, ge=1)
+    conversation_id: int | None = Field(default=None, ge=1)
     history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
 
 class MiniChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     dataset_id: int | None = Field(default=None, ge=1)
+    conversation_id: int | None = Field(default=None, ge=1)
     history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
 
@@ -390,7 +393,7 @@ def _safe_meta(meta):
     }
 
 
-def _chat_payload(question, result, context_used=False, dataset_id=None, filename=None):
+def _chat_payload(question, result, context_used=False, dataset_id=None, filename=None, conversation_id=None):
     result = result or {}
     error = result.get("error")
     if error is None and str(result.get("intent") or "") == "error":
@@ -408,17 +411,19 @@ def _chat_payload(question, result, context_used=False, dataset_id=None, filenam
         "suggestions": result.get("suggestions") or [],
         "dataset_id": dataset_id,
         "filename": filename,
+        "conversation_id": conversation_id,
         "error": error,
     }
 
 
-def _chat_response(question, result, context_used=False, dataset_id=None, filename=None):
+def _chat_response(question, result, context_used=False, dataset_id=None, filename=None, conversation_id=None):
     return _chat_payload(
         question,
         result,
         context_used=context_used,
         dataset_id=dataset_id,
         filename=filename,
+        conversation_id=conversation_id,
     )
 
 
@@ -513,24 +518,197 @@ def _is_confident_deterministic(result):
     return False
 
 
+def _resolve_conversation_for_chat(current_user, workspace_id, dataset_id, conversation_id, question):
+    if conversation_id is None:
+        conv = conversation_memory.create_conversation(
+            owner_id=current_user["id"],
+            workspace_id=workspace_id,
+            dataset_id=dataset_id,
+            dataset_name=None,
+            title=conversation_memory._title_from_question(question),
+        )
+        return conv, True
+    conv = conversation_memory.get_conversation(int(conversation_id), current_user["id"])
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    # if conversation is tied to a different dataset, keep it isolated by switching context only when explicit dataset_id provided
+    if dataset_id is not None and conv.get("dataset_id") not in (None, dataset_id):
+        # create/require a separate conversation for the new dataset to avoid context mixing
+        conv = conversation_memory.create_conversation(
+            owner_id=current_user["id"],
+            workspace_id=workspace_id,
+            dataset_id=dataset_id,
+            dataset_name=None,
+            title=conversation_memory._title_from_question(question),
+        )
+        return conv, True
+    return conv, False
+
+
+def _conversation_history(conv_id, owner_id, limit=12):
+    msgs = conversation_memory.list_messages(conv_id, owner_id, limit=conversation_memory.MAX_MESSAGES) or []
+    # use recent messages as chat history
+    tail = msgs[-limit:]
+    history = []
+    for m in tail:
+        role = "assistant" if m.get("role") == "assistant" else "user"
+        history.append({"role": role, "content": m.get("content") or ""})
+    return history
+
+
+def _safe_store_result_meta(result):
+    meta = result.get("meta") or {}
+    return {
+        "intent": result.get("intent"),
+        "meta": {
+            "columns_used": list(meta.get("columns_used") or [])[:10],
+            "filters": list(meta.get("filters") or [])[:10],
+            "calculation": meta.get("calculation"),
+            "record_count": meta.get("record_count"),
+        },
+        "has_table": bool(result.get("table")),
+        "has_chart": bool(result.get("chart")),
+    }
+
+
+def _chat_with_memory(request: ChatRequest, current_user, workspace_id=None):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    requested_dataset_id = request.dataset_id
+
+    # If continuing a conversation without explicit dataset_id, bind to the conversation's dataset.
+    existing_conv = None
+    if request.conversation_id is not None:
+        existing_conv = conversation_memory.get_conversation(int(request.conversation_id), current_user["id"])
+        if existing_conv is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        if requested_dataset_id is None and existing_conv.get("dataset_id") is not None:
+            requested_dataset_id = int(existing_conv["dataset_id"])
+        # If user explicitly switches dataset, keep context isolated by starting a fresh conversation.
+        if requested_dataset_id is not None and existing_conv.get("dataset_id") not in (None, int(requested_dataset_id)):
+            existing_conv = None
+
+    df, filename, resolved_id = _resolve_chat_dataset(current_user, requested_dataset_id, workspace_id)
+
+    if existing_conv is None:
+        conv, _ = _resolve_conversation_for_chat(
+            current_user, ws_id, resolved_id, request.conversation_id, request.question
+        )
+    else:
+        conv = existing_conv
+
+    conv_id = conv["id"]
+    # Ensure conversation is attached to dataset
+    if conv.get("dataset_id") != resolved_id:
+        conv = conversation_memory.touch_conversation_dataset(conv_id, current_user["id"], dataset_id=resolved_id, dataset_name=filename) or conv
+
+    # Build history: prefer stored conversation messages; fallback to request.history for backward compat
+    stored_history = _conversation_history(conv_id, current_user["id"], limit=12)
+    request_history = [m.model_dump() for m in (request.history or [])][-10:]
+    history = stored_history if stored_history else request_history
+
+    context = conv.get("context") or {}
+    if resolved_id is not None:
+        context["dataset_id"] = resolved_id
+    # Backward-compatible fallback: derive lightweight context from request history when stored context is empty.
+    if (not context.get("last_metric") and not context.get("last_filters") and not context.get("last_question")) and request_history:
+        try:
+            profile_for_ctx = profile_dataset(df)
+            hist_ctx = conversation_memory.context_from_history(request_history, df, profile_for_ctx)
+            if hist_ctx:
+                for k, v in hist_ctx.items():
+                    if v and not context.get(k):
+                        context[k] = v
+        except Exception:
+            pass
+    # Resolve follow-ups deterministically using stored context
+    resolved_question, clarification, used_context = conversation_memory.resolve_followup_question(request.question, df, context)
+
+    # If ambiguous, do not guess
+    if clarification:
+        result = {
+            "answer": clarification,
+            "intent": "clarify",
+            "table": None,
+            "chart": None,
+            "suggestions": suggest_questions(profile_dataset(df)),
+            "meta": {"columns_used": [], "filters": [], "calculation": "none (clarification needed - follow-up context)", "record_count": int(len(df))},
+            "error": None,
+        }
+        conversation_memory.append_message(conv_id, current_user["id"], "user", request.question, {"dataset_id": resolved_id})
+        conversation_memory.append_message(conv_id, current_user["id"], "assistant", result["answer"], {"intent": result["intent"], "clarification": True})
+        conversation_memory.update_conversation_context(conv_id, current_user["id"], context)
+        return _chat_payload(request.question, result, context_used=True, dataset_id=resolved_id, filename=filename, conversation_id=conv_id)
+
+    # Enrich Gemini path with only relevant context (no raw dataset, no secrets)
+    llm_history = history[-8:]
+    context_summary = {
+        "last_metric": context.get("last_metric"),
+        "last_group_by": context.get("last_group_by"),
+        "last_filters": context.get("last_filters") or [],
+        "last_time_period": context.get("last_time_period"),
+        "last_intent": context.get("last_intent"),
+        "last_question": context.get("last_question"),
+        "last_columns_used": (context.get("last_columns_used") or [])[:8],
+    }
+    # Pass context via history as a system-like assistant note only when relevant (kept minimal)
+    if used_context and any(v for v in context_summary.values()):
+        llm_history = llm_history + [{"role": "assistant", "content": "Context summary: " + json.dumps(context_summary, ensure_ascii=False)[:800]}]
+
+    question_for_model = resolved_question
+    result = _answer_with_business_ai(df, question_for_model, llm_history)
+    # If deterministic/Gemini couldn't use context and question was a reference, ask clarification
+    if used_context and result.get("intent") in {"clarify", "unknown", "missing_columns"} and clarification is None:
+        # keep the resolved question result but expose that context was used
+        pass
+
+    # Safety net: for pronoun follow-ups with a known top entity, ensure we don't return an unscoped aggregate.
+    if used_context and question_for_model != request.question:
+        top_entity = (context or {}).get("last_top_entity")
+        qraw = (request.question or "").lower()
+        if isinstance(top_entity, dict) and top_entity.get("column") and top_entity.get("value") and any(t in qraw.split() for t in ["it","its","that","this","their","them"]):
+            meta = result.get("meta") or {}
+            filters = meta.get("filters") or []
+            if not filters:
+                # retry with explicit entity scope
+                scoped = f"{request.question} for {top_entity['column']} {top_entity['value']}"
+                result2 = _answer_with_business_ai(df, scoped, llm_history)
+                if (result2.get("meta") or {}).get("filters") or result2.get("intent") not in {"clarify","unknown","missing_columns"}:
+                    question_for_model = scoped
+                    result = result2
+
+    # Persist messages/context
+    conversation_memory.append_message(conv_id, current_user["id"], "user", request.question, {"dataset_id": resolved_id, "resolved_question": question_for_model if used_context else None})
+    conversation_memory.append_message(conv_id, current_user["id"], "assistant", result.get("answer") or "", _safe_store_result_meta(result))
+
+    profile = profile_dataset(df)
+    new_context = conversation_memory.derive_context_from_turn(question_for_model, result, df, profile, previous=context)
+    new_context["dataset_id"] = resolved_id
+    top = conversation_memory.extract_top_entity(result, profile)
+    if top:
+        new_context["last_top_entity"] = top
+    elif context.get("last_top_entity") and used_context and not new_filters_detected(request.question, df, profile):
+        # preserve previous entity when follow-up still refers to it
+        new_context["last_top_entity"] = context.get("last_top_entity")
+    conversation_memory.update_conversation_context(conv_id, current_user["id"], new_context)
+
+    return _chat_payload(request.question, result, context_used=used_context, dataset_id=resolved_id, filename=filename, conversation_id=conv_id)
+
+
+def new_filters_detected(question, df, profile):
+    try:
+        filt = conversation_memory._extract_filters_from_question(question, df, profile)
+        return bool(filt.get("filters")) and not filt.get("ambiguous")
+    except Exception:
+        return False
+
+
 @app.post("/ask")
 async def ask_question(
     request: ChatRequest,
     workspace_id: int | None = Query(default=None),
     current_user=Depends(get_current_user),
 ):
-    df, filename, resolved_id = _resolve_chat_dataset(
-        current_user, request.dataset_id, workspace_id
-    )
-    history = [m.model_dump() for m in (request.history or [])][-10:]
-    result = _answer_with_business_ai(df, request.question, history)
-    return _chat_response(
-        request.question,
-        result,
-        context_used=False,
-        dataset_id=resolved_id,
-        filename=filename,
-    )
+    return _chat_with_memory(request, current_user, workspace_id=workspace_id)
 
 
 def _resolve_chat_dataset(current_user, dataset_id=None, workspace_id=None):
@@ -576,16 +754,60 @@ def chatbot_ask(
     workspace_id: int | None = Query(default=None),
     current_user=Depends(get_current_user),
 ):
-    df, filename, resolved_id = _resolve_chat_dataset(current_user, request.dataset_id, workspace_id)
-    history = [m.model_dump() for m in (request.history or [])][-10:]
-    result = _answer_with_business_ai(df, request.question, history)
-    return _chat_payload(
-        request.question,
-        result,
-        context_used=False,
-        dataset_id=resolved_id,
-        filename=filename,
+    return _chat_with_memory(request, current_user, workspace_id=workspace_id)
+
+
+@app.post("/conversations")
+def create_conversation(
+    dataset_id: int | None = Query(default=None),
+    workspace_id: int | None = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    filename = None
+    resolved_dataset_id = None
+    if dataset_id is not None:
+        # validate dataset access
+        _, filename, resolved_dataset_id = _resolve_chat_dataset(current_user, dataset_id, workspace_id)
+    conv = conversation_memory.create_conversation(
+        owner_id=current_user["id"],
+        workspace_id=ws_id,
+        dataset_id=resolved_dataset_id,
+        dataset_name=filename,
+        title="New conversation",
     )
+    return conv
+
+
+@app.get("/conversations")
+def list_conversations(
+    dataset_id: int | None = Query(default=None),
+    workspace_id: int | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user=Depends(get_current_user),
+):
+    ws_id = _resolve_workspace_id(current_user, workspace_id)
+    return conversation_memory.list_conversations(
+        owner_id=current_user["id"],
+        workspace_id=ws_id,
+        dataset_id=dataset_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/conversations/{conversation_id}")
+def get_conversation(
+    conversation_id: int,
+    current_user=Depends(get_current_user),
+):
+    conv = conversation_memory.get_conversation(conversation_id, current_user["id"])
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    messages = conversation_memory.list_messages(conversation_id, current_user["id"]) or []
+    conv["messages"] = messages
+    return conv
 
 
 @app.post("/compare")

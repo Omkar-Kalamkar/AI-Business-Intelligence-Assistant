@@ -114,6 +114,7 @@ function App() {
   const [chatError, setChatError] = useState("");
   const [chatProfile, setChatProfile] = useState(null);
   const [chatSuggestions, setChatSuggestions] = useState(DEFAULT_CHAT_SUGGESTIONS);
+  const [conversationId, setConversationId] = useState(null);
   const previousDatasetRef = useRef(selectedDataset?.id ?? null);
 
   // Voice states
@@ -183,6 +184,7 @@ function App() {
     setChatHistory([]);
     setQuestion("");
     setChatError("");
+    setConversationId(null);
   }, [selectedDataset?.id]);
 
   useEffect(() => {
@@ -236,6 +238,11 @@ function App() {
     setQuestion("");
     setChatError("");
     stopSpeaking();
+  }
+
+  function startNewChat() {
+    setConversationId(null);
+    clearConversation();
   }
 
   const speakText = useCallback((text, index) => {
@@ -485,6 +492,7 @@ function App() {
         {
           question: userQuestion,
           dataset_id: selectedDataset?.id || null,
+          conversation_id: conversationId,
           history: chatHistory.slice(-8).flatMap((c) => ([
             { role: "user", content: c.question },
             { role: "assistant", content: c.answer }
@@ -492,6 +500,7 @@ function App() {
         }
       );
       const payload = response.data || {};
+      if (payload.conversation_id) setConversationId(payload.conversation_id);
 
       setChatHistory((prev) => [
         ...prev,
@@ -1234,6 +1243,15 @@ function App() {
             </div>
             <div className="chat-controls">
               <DatasetSelector />
+              <button
+                type="button"
+                className="voice-settings-toggle"
+                onClick={startNewChat}
+                aria-label="Start new chat"
+                title="New chat"
+              >
+                <MessageCircle size={14} /> New chat
+              </button>
               <button
                 type="button"
                 className="voice-settings-toggle"

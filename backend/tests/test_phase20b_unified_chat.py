@@ -114,6 +114,8 @@ def test_both_interfaces_return_equivalent_answers_and_standard_response():
             for field in ("answer", "intent", "meta", "table", "chart", "suggestions",
                           "dataset_id", "filename", "error"):
                 assert a[field] == b[field], (question, field, a[field], b[field])
+            assert isinstance(a.get("conversation_id"), int)
+            assert isinstance(b.get("conversation_id"), int)
             assert a["dataset_id"] == dataset_id
             assert a["filename"] == "sales.csv"
             assert isinstance(a["meta"], dict)

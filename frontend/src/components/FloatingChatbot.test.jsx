@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getChatbotProfile: vi.fn(),
   askChatbot: vi.fn(),
   listDatasets: vi.fn(),
+  createConversation: vi.fn(),
   getApiError: vi.fn((error, fallback) => error?.response?.data?.detail || fallback),
 }));
 
@@ -14,6 +15,7 @@ vi.mock("../api", () => ({
   getChatbotProfile: mocks.getChatbotProfile,
   askChatbot: mocks.askChatbot,
   listDatasets: mocks.listDatasets,
+  createConversation: mocks.createConversation,
   getApiError: mocks.getApiError,
 }));
 
@@ -80,6 +82,7 @@ describe("FloatingChatbot", () => {
     mocks.getChatbotProfile.mockResolvedValue({ data: profileResponse });
     mocks.askChatbot.mockResolvedValue({ data: answerResponse });
     mocks.listDatasets.mockResolvedValue({ data: { items: [] } });
+    mocks.createConversation.mockResolvedValue({ data: { id: 501 } });
     window.SpeechRecognition = undefined;
     window.webkitSpeechRecognition = undefined;
     window.speechSynthesis = undefined;
@@ -113,6 +116,7 @@ describe("FloatingChatbot", () => {
     expect(mocks.askChatbot).toHaveBeenCalledWith({
       question: "Which Product generated the highest Revenue?",
       dataset_id: 7,
+      conversation_id: 501,
       history: [],
     });
   });
@@ -285,6 +289,7 @@ describe("FloatingChatbot", () => {
   });
 
   it("switches datasets through the shared selector and scopes subsequent questions", async () => {
+    mocks.createConversation.mockResolvedValue({ data: { id: 777 } });
     mocks.listDatasets.mockResolvedValue({
       data: { items: [{ id: 7, filename: "sales.csv" }, { id: 12, filename: "employees.csv" }] },
     });
@@ -327,6 +332,7 @@ describe("FloatingChatbot", () => {
     await waitFor(() => expect(mocks.askChatbot).toHaveBeenCalledWith({
       question: "What is the average of Salary?",
       dataset_id: 12,
+      conversation_id: 777,
       history: [],
     }));
   });

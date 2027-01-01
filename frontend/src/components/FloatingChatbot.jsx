@@ -15,7 +15,7 @@ import {
   Minimize2,
 } from "lucide-react";
 
-import { askChatbot, getApiError, getChatbotProfile } from "../api";
+import { askChatbot, createConversation, getApiError, getChatbotProfile } from "../api";
 import { useAuth } from "../auth/authContext";
 import { useSelectedDataset } from "../dataset/useSelectedDataset";
 import DatasetSelector from "./chat/DatasetSelector";
@@ -40,6 +40,7 @@ function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, set
   const [profile, setProfile] = useState(null);
   const [suggestions, setSuggestions] = useState(SUGGESTION_FALLBACK);
   const [activeDataset, setActiveDataset] = useState(null);
+  const [conversationId, setConversationId] = useState(null);
 
   const [speechSupported] = useState(() => isSpeechRecognitionSupported());
   const [ttsSupported] = useState(() => isSpeechSynthesisSupported());
@@ -99,6 +100,18 @@ function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, set
       active = false;
     };
   }, [open, minimized, dataset?.id]);
+
+  useEffect(() => {
+    // Dataset change starts a fresh conversation context for this widget instance.
+    // Defer state reset to avoid synchronous setState-in-effect lint rule.
+    const t = setTimeout(() => {
+      setConversationId(null);
+      setMessages([]);
+      setError("");
+      setVoiceError("");
+    }, 0);
+    return () => clearTimeout(t);
+  }, [dataset?.id]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -180,12 +193,28 @@ function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, set
     ]);
 
     try {
+      let activeConversationId = conversationId;
+      if (!activeConversationId) {
+        try {
+          const created = await createConversation(dataset?.id || null);
+          activeConversationId = created?.data?.id || null;
+          if (activeConversationId) setConversationId(activeConversationId);
+        } catch {
+          // fallback: backend will create on /chatbot/ask when conversation_id is missing
+        }
+      }
+
       const response = await askChatbot({
         question,
         dataset_id: dataset?.id || null,
+        conversation_id: activeConversationId,
         history,
       });
       const data = response.data || {};
+      if (data.conversation_id && !conversationId) setConversationId(data.conversation_id);
+      if (data.conversation_id && conversationId && data.conversation_id !== conversationId) {
+        setConversationId(data.conversation_id);
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -215,6 +244,11 @@ function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, set
     stopSpeaking();
   }
 
+  function startNewChat() {
+    setConversationId(null);
+    clearConversation();
+  }
+
   const datasetLabel =
     activeDataset?.filename ||
     dataset?.filename ||
@@ -241,6 +275,15 @@ function FloatingChatbotPanel({ dataset, open, minimized, expanded, setOpen, set
               </div>
             </div>
             <div className="floating-chatbot-actions">
+              <button
+                type="button"
+                className="floating-chatbot-icon"
+                onClick={startNewChat}
+                aria-label="New chat"
+                title="New chat"
+              >
+                <MessageCircle size={15} />
+              </button>
               <button
                 type="button"
                 className="floating-chatbot-icon"

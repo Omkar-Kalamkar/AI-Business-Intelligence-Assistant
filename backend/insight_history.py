@@ -9,7 +9,7 @@ import config
 
 config.load_env_file()
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DEFAULT_DB_PATH = Path(__file__).with_name("insights.db")
 
 
@@ -267,6 +267,48 @@ def _migrate(connection):
     )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_dashboard_shares_dashboard ON dashboard_shares (dashboard_id)"
+    )
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL,
+            workspace_id INTEGER,
+            dataset_id INTEGER,
+            dataset_name TEXT,
+            title TEXT,
+            context_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_message_at TEXT,
+            FOREIGN KEY(owner_id) REFERENCES users(id),
+            FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
+            FOREIGN KEY(dataset_id) REFERENCES insight_history(id)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            meta_json TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_owner_updated ON conversations (owner_id, updated_at DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_owner_dataset ON conversations (owner_id, dataset_id, updated_at DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversation_messages_conv ON conversation_messages (conversation_id, id ASC)"
     )
 
     _backfill_personal_workspaces(connection)
